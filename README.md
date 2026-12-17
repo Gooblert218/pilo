@@ -1,46 +1,63 @@
 # Pilo
 
-Pilo is an offline route planner for central Atlanta, Georgia. The Windows preview starts with a trip from Georgia Aquarium to Piedmont Park. Select **New route** to search the included map. No account, API key or external map server is required.
+Pilo is a mobile-first navigation prototype for Georgia, USA. It starts with an example trip from Georgia Aquarium to Piedmont Park. Search and planning run on your device.
 
-This is a development build for testing routes at a desk. **Do not use it for real driving.** It simulates progress along a line. It has no GPS guidance, live road closures, lane data or turn-restriction handling.
+**For desk and passenger testing only.** This build lacks full turn and access restrictions, lane guidance and field validation. It can suggest unsuitable roads. Do not rely on it for driving.
 
 ## Run on Windows
 
-Double-click **Start Pilo.cmd** in this folder. Leave the console open while using the app. Close it to stop Pilo.
+Double-click **Start Pilo.cmd** from the project folder. Keep the terminal open while using Pilo. Close it to stop the local service. If another instance is already running, the launcher opens that instance. Restart it after changing Rust code or replacing map packs.
 
-The launcher uses the Rust installation on your PATH. On a fresh checkout the first build needs internet access for Cargo packages. This workspace already has those packages cached. The launcher checks for a running instance first. Restart it after Rust changes.
-
-From a terminal with a working Rust 2024 toolchain and linker, run the following from the repository root.
+Alternatively, use a Rust 2024 toolchain and a working C compiler and linker from the repository root.
 
 ```sh
-cargo run --locked --release
+cargo run --release --locked
 ```
 
-Open [the local app](http://127.0.0.1:4317/). The server listens only on loopback. No Node build or database is required.
+Open [Pilo on this computer](http://127.0.0.1:4317/). No Node build, administrative privileges or external database are required. The first build on a new machine needs Cargo dependencies. The server binds to loopback only. A phone cannot open the PC's loopback address. A private HTTPS deployment is needed to use the web build on a separate phone. No external hosting is configured.
 
-## Try a trip
+## Try the web app
 
-1. Select either location and type a place or address, such as **225 Baker St** or **Fox Theatre**. Pick a match. Choose Drive, Bike or Walk.
-2. Add up to ten intermediate stops. Pilo updates three previews automatically and optimizes the order between your fixed start and destination. The stop numbers on the map follow the selected route.
-3. Compare **Fastest**, **Shortest** and **Quieter roads**. The last uses road classes to estimate exposure to busy roads. Times use typical moving speeds and omit signals, queues, slopes and stops. Different objectives can produce the same path.
-4. Select the yellow warning button to place a local report. Tap its marker to confirm or remove it. **Account for obstacles** applies separately to the selected preview. It penalizes road nodes within 75 meters of reports. Replan after a simulation to apply new reports. Reports disappear on reload.
-5. **Start simulation** plays the path at 60× estimated speed. Street names can be spoken if the browser has an offline English voice. Share copies or sends a local link containing the stops, mode and preview. Open it on a machine running the same Pilo build. Reports and avoidance settings stay local. Anyone with the link can read the locations.
+- Choose **New route** or edit a location. Try **225 Baker St** and **Fox Theatre**. Pick Drive, Bike or Walk, then optionally add up to ten intermediate stops. The planner optimizes their order between the fixed endpoints. On small screens, tap or swipe the sheet handle to see more map.
+- Compare **Fastest**, **Shortest** and **Quieter roads**. Road classes estimate traffic exposure. Active traffic reports increase estimated car travel time nearby. Different objectives can return the same path. Time estimates omit signals, queues, stops and hills.
+- **Start simulation** previews a route at 60×. **GPS** asks for foreground location access, replans from the current fix and checks for three consecutive off-route fixes before recalculating. Drag to suspend following and use the locate button to resume. GPS access stops when you end the test. Closing the app or locking the screen can interrupt tracking.
+- The speaker uses an installed English voice. The microphone listens for one command after confirmation, such as “navigate to Fox Theatre”, “zoom in”, “report traffic” or “end trip”. Browser speech recognition can require connectivity and may send audio to a third party.
+- Share a route link with someone running Pilo at the same origin. The link contains your stops, region, mode and preference. It recalculates the route on open. Use the download button or **GPX** for a portable file with exact waypoints and the selected track. Anyone with the file or link can read the locations.
 
-## Architecture
+## Regions and offline operation
 
-- `src/graph.rs` builds a directed, mode-aware graph, identifies its largest strongly connected component per mode and runs Dijkstra from each required origin. Locations snap to a connected node within 450 m. A snapped point may be on the wrong side of a barrier or far from the actual entrance.
-- `src/tour.rs` uses dynamic programming to find the minimum-cost intermediate stop order for the directed cost matrix. The ten-stop limit bounds exponential work.
-- `src/search.rs` builds a prefix index over names and addresses with basic US street abbreviation normalization. Search is limited to mapped entries. It does not interpolate house numbers.
-- `src/main.rs` provides the loopback HTTP adapter and serves the local Canvas client in `web/`. The planner is shared with iOS through `src/bridge.rs`.
-- `ios/` contains the initial SwiftUI planner and MapLibre Native map. The iOS build has not been verified on macOS. Its scope is search, mode selection, stop editing and route previews. Simulation, sharing and reports are currently in the Windows preview.
+Open the city menu to select **Atlanta**, **Decatur** or **Savannah**. Only one pack is required to start. Each downloaded pack is retained in browser storage until cleared or evicted. The service worker stores the web app after the first successful online launch. Reopen the same origin to use it offline. Each trip stays inside one pack.
 
-## iOS development
+The app checks installed pack versions at startup, hourly and after reconnecting. Automatic checks skip known data-saver and slow connections. Updates use the server's SHA-256 digest and byte count before replacing the cache and apply on reopen. During GPS use, optional nearby downloads can fetch another supported pack when a position enters its bounds. Switching regions ends the trip. The server operator supplies updated extracts and restarts Pilo. See [map provenance and rebuilding](data/README.md).
 
-On a Mac with Xcode, Rust via rustup, Python 3 and XcodeGen, run `sh ios/prepare.sh` from the repository root. Open `ios/Pilo.xcodeproj`, allow Swift Package Manager to fetch [MapLibre Native](https://github.com/maplibre/maplibre-gl-native-distribution), then select an iPhone simulator matching your Mac's architecture. The script builds both the simulator and device static libraries and generates a local map style. Rerun after changes to Rust, the pack or the project specification. Device signing and a production bundle ID still need configuration.
+## Accounts and road reports
 
-## Map data
+No account is required to plan. The city menu offers optional registration and sign-in on the current Pilo server. Guest and simulation reports stay on the device. Signed-in reports share a location and category with other users on the same server. The server stores accounts, hashed sessions and reports under the ignored `.pilo/` directory. Keep this directory private.
 
-[Data provenance and rebuild instructions](data/README.md) cover the included Atlanta pack. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). The pack is derived from the [Geofabrik Georgia extract](https://download.geofabrik.de/north-america/us/georgia.html).
+Use the yellow button to report traffic, a crash, police or road work. Other sessions refresh every 30 seconds when connected. Reports expire after 30 minutes. Select a marker to confirm or clear it. Nearby reports also appear during a trip. **Account for obstacles** applies separately to each preview and penalizes road nodes within 75 m. Traffic reports affect car time estimates within 120 m. Neither radius identifies a particular lane or direction. New reports do not automatically divert an active trip.
+
+The feed is a development service. There is no commercial live traffic provider. Public operation needs deployment hardening, moderation, abuse controls and an account recovery process.
+
+## Architecture and builds
+
+- `src/graph.rs` builds a directed graph, indexes coordinates in cells, and snaps to the nearest node in the largest strongly connected component per mode within 450 m. Snaps may cross barriers. Restricted approaches get distinct search states. Dijkstra computes directed leg costs and `src/tour.rs` optimizes intermediate stops with dynamic programming.
+- `src/search.rs` implements a prefix index with street abbreviation normalization. Search is limited to mapped entries without house-number interpolation.
+- `web/planner-worker.js` runs the Rust library as WebAssembly. `web/map-worker.js` indexes features in spatial cells, renders a larger area than the viewport and transfers bitmaps. The UI moves the cached map during gestures and draws the route separately.
+- `src/main.rs` serves assets, pack versions and the optional community API. The older Atlanta-only HTTP planner initializes only if requested. The web app keeps planning local.
+
+The repository contains the built WebAssembly module so a regular launch needs no cross-compilation. Rebuild it after changing the Rust engine.
+
+```powershell
+rustup target add wasm32-unknown-unknown
+cargo build --locked --release --target wasm32-unknown-unknown --lib --no-default-features
+Copy-Item target/wasm32-unknown-unknown/release/pilo.wasm web/planner.wasm -Force
+```
+
+## Native iOS
+
+On a Mac with Xcode, Rust via rustup, Python 3 and XcodeGen, run `sh ios/prepare.sh` at the repository root. Open `ios/Pilo.xcodeproj`, allow Swift Package Manager to fetch [MapLibre Native](https://github.com/maplibre/maplibre-gl-native-distribution), and choose a simulator matching the Mac's architecture. Rebuild after Rust, map or project changes. Device signing and a production bundle identifier still need configuration.
+
+The SwiftUI client uses the Atlanta pack and shared Rust engine. It has initial foreground location, spoken street names, stop sharing and local report controls. The multi-region, community, voice-command, simulation and automatic rerouting workflows are in the web client. The iOS target has not been built or tested on a Mac.
 
 ## Checks
 
@@ -49,15 +66,20 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked --lib --no-default-features
+cargo build --release --locked
+python tests/community.py
 ```
 
-With the preview running and Python Playwright plus Chromium installed, run `python tests/browser.py`. The test blocks outbound requests. It uses a temporary browser context and writes a sample route link to its clipboard.
+The community test uses a temporary database and a separate local port. With Python Playwright, Chromium and Pilo running on port 4317, run the following. The first test writes a sample route to a temporary browser context's clipboard.
 
-## Next milestones
+```sh
+python tests/browser.py
+python tests/mobile.py
+python tests/performance.py
+```
 
-- Validate snapping, one-way exceptions, turn restrictions and turn costs against known Georgia trips. Add map matching and rerouting before real navigation.
-- Split Georgia into downloadable regions with cross-boundary routing, versioned manifests, checked updates and rollback. Add opt-in GPS and controls for automatic downloads.
-- Add optional sign-in, a Rust synchronization service for expiring reports and live traffic, and portable route sharing. Keep planning independent of that service.
-- Add voice commands and test distraction, accessibility and offline behavior on devices.
+The mobile test uses emulated touch, CPU throttling, simulated GPS and an offline reload. The performance script measures animation-frame intervals during a scripted drag. These checks do not substitute for profiling physical phones.
 
-The repository is private. An open-source license for the application code has not been selected. Before publication, check rights to the app icon and choose a code license. The bundled [DM Sans](web/DM-Sans-LICENSE.txt) font and [Lucide](web/Lucide-LICENSE.txt) icons retain their own licenses.
+## Licensing
+
+The repository is private. A code license has not been selected. Check rights to the app icon before publication. Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), via [Geofabrik](https://download.geofabrik.de/north-america/us/georgia.html). [DM Sans](web/DM-Sans-LICENSE.txt) and [Lucide](web/Lucide-LICENSE.txt) retain their own licenses.

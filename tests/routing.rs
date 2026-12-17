@@ -45,6 +45,19 @@ fn honors_direction_and_mode() {
 }
 
 #[test]
+fn traffic_affects_car_time_but_not_walking() {
+    for mode in ["car", "walk"] {
+        let engine = engine();
+        let mut request = trip(mode, "shortest");
+        let original = engine.request(&request.to_string()).unwrap();
+        request["traffic"] = json!([[-84.398, 33.76]]);
+        let revised = engine.request(&request.to_string()).unwrap();
+        assert_eq!(original["line"], revised["line"]);
+        assert_eq!(original["seconds"] != revised["seconds"], mode == "car");
+    }
+}
+
+#[test]
 fn active_report_changes_the_path() {
     let mut request = trip("car", "shortest");
     request["obstacles"] = json!([[-84.398, 33.76]]);
@@ -83,5 +96,20 @@ fn bundled_atlanta_trip_works_for_all_modes() {
         assert!(result["meters"].as_u64().unwrap() > 3000);
         assert_eq!(result["order"], json!([0, 1, 2]));
         assert_eq!(result["arrivals"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn a_prohibited_turn_requires_a_different_approach_to_the_same_junction() {
+    let region = json!({
+       "points":[[-84.40,33.76],[-84.398,33.76],[-84.396,33.76],[-84.399,33.762]],
+       "roads":[["Direct",2,20,7,7,[0,1]],["Exit",2,20,7,7,[1,2]],
+                ["Detour",2,20,7,7,[0,3,1]]],
+       "turns":[[0,1,1,false,false]],"places":[]
+    });
+    let engine = Engine::load(region.to_string().as_bytes()).unwrap();
+    for (mode, expected) in [("car", "Detour"), ("walk", "Direct")] {
+        let result = engine.request(&trip(mode, "shortest").to_string()).unwrap();
+        assert_eq!(result["steps"][0]["street"], expected);
     }
 }

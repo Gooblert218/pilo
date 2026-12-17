@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Pilo · Atlanta</title>
     <link rel="icon" href="/icon.png" />
+    <link rel="manifest" href="/app.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon.png" />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.js"></script>
   </head>
@@ -13,8 +15,15 @@
       <canvas id="map" aria-label="Street map of Atlanta. Drag to pan and scroll to zoom."></canvas>
       <div id="pins"></div>
       <aside id="planner" class="surface">
+        <button id="grip" aria-label="Collapse planner" aria-expanded="true"><span></span></button>
         <header>
           <div class="brand"><img src="mark.svg" alt="" />Pilo</div>
+          <button id="mic" class="tool" aria-label="Voice command">
+            <svg viewBox="0 0 24 24">
+              <rect x="9" y="2" width="6" height="13" rx="3" />
+              <path d="M5 10v2a7 7 0 0014 0v-2M12 19v3" />
+            </svg>
+          </button>
           <button id="new" class="outline"><i data-icon="plus"></i>New route</button>
         </header>
         <section id="plan">
@@ -30,6 +39,9 @@
           <div id="options">
             <div class="heading">
               <h1>Route options</h1>
+              <button id="export" class="tool" aria-label="Save GPX track" title="Save GPX track">
+                <i data-icon="download"></i>
+              </button>
               <button id="share" class="tool" aria-label="Share route">
                 <i data-icon="share-2"></i>
               </button>
@@ -38,12 +50,15 @@
             <label class="avoid"><input id="avoid" type="checkbox" />Account for obstacles</label>
           </div>
           <div id="status" role="status">Opening Atlanta map…</div>
-          <button class="primary" id="start" disabled>Preview routes</button>
+          <div class="launch">
+            <button class="primary" id="start" disabled>Preview routes</button>
+            <button id="gps" class="outline" disabled><i data-icon="locate"></i>GPS</button>
+          </div>
         </section>
         <section id="drive" hidden></section>
       </aside>
       <button id="region" class="surface">
-        <span class="dot"></span>Atlanta, GA<i data-icon="chevron-down"></i>
+        <span class="dot"></span><span id="city">Atlanta, GA</span><i data-icon="chevron-down"></i>
       </button>
       <div class="controls">
         <button id="report" aria-label="Report an obstacle" class="surface">

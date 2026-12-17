@@ -63,10 +63,32 @@ def land_type(tags):
         return "campus"
 
 
-def build(source, bounds):
+def turns(source, road_ids, node_ids):
+    """Collect unconditional motorcar restrictions with a single via node."""
+    result = []
+    relations = osmium.FileProcessor(source, osmium.osm.RELATION)
+    for rel in relations.with_filter(osmium.filter.TagFilter(("type", "restriction"))):
+        kind = rel.tags.get("restriction:motorcar", rel.tags.get("restriction", ""))
+        if kind not in {"no_left_turn", "no_right_turn", "no_straight_on", "no_u_turn",
+                        "only_left_turn", "only_right_turn", "only_straight_on", "only_u_turn"}:
+            continue
+        if set(rel.tags.get("except", "").split(";")) & {"motorcar", "motor_vehicle", "vehicle"}:
+            continue
+        members = {(m.role, m.type): m.ref for m in rel.members}
+        if len(rel.members) != 3:
+            continue
+        start = road_ids.get(members.get(("from", "w")))
+        end = road_ids.get(members.get(("to", "w")))
+        via = node_ids.get(members.get(("via", "n")))
+        if None not in (start, via, end):
+            result.append([start, via, end, kind.startswith("only_"), kind.endswith("u_turn")])
+    return result
+
+
+def build(source, bounds, city="Atlanta"):
     west, south, east, north = bounds
     coords, ids, places = {}, {}, {}
-    points, roads = [], []
+    points, roads, road_ids = [], [], {}
     areas = defaultdict(list)
 
     def index(tags, point):
@@ -78,7 +100,7 @@ def build(source, bounds):
             name = ""
         if name or address:
             key = name or address
-            subtitle = address if name and address else "Atlanta, GA"
+            subtitle = address if name and address else f"{city}, GA"
             places.setdefault((key, subtitle), [key, subtitle, point])
 
     def node_id(ref):
@@ -115,19 +137,21 @@ def build(source, bounds):
             index(tags, [round(sum(axis) / (len(ring)-1), 6) for axis in zip(*ring[:-1])])
         info = road_info(tags)
         if info:
+            road_ids[way.id] = len(roads)
             roads.append([tags.get("name", tags.get("ref", "")), *info,
                           [node_id(n) for n in refs]])
     return {"bounds": bounds, "points": points, "roads": roads,
-            "areas": areas, "places": list(places.values())}
+            "areas": areas, "places": list(places.values()), "turns": turns(source, road_ids, ids)}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pbf")
+    parser.add_argument("--city", default="Atlanta")
     parser.add_argument("--bounds", type=float, nargs=4, default=ATLANTA)
     parser.add_argument("--out", type=Path, default=Path("data/atlanta.json"))
     args = parser.parse_args()
-    result = build(args.pbf, args.bounds)
+    result = build(args.pbf, args.bounds, args.city)
     for name, values in result.items():
         print(name, len(values))
     args.out.write_text(json.dumps(result, separators=(",", ":")), encoding="utf-8")

@@ -1,5 +1,6 @@
 """Smoke-test a running Pilo instance. Only loopback requests are allowed."""
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -23,6 +24,11 @@ def check(page):
     start = page.locator("#start")
     expect(start).to_be_enabled(timeout=15000)
     expect(page.locator(".choice")).to_have_count(3)
+    with page.expect_download() as download:
+        page.locator("#export").click()
+    gpx = ElementTree.parse(download.value.path())
+    assert len(gpx.findall("{*}wpt")) == 2
+    assert len(gpx.findall(".//{*}trkpt")) > 10
     page.get_by_text("Bike", exact=True).click()
     expect(start).to_be_enabled()
     page.get_by_text("Walk", exact=True).click()

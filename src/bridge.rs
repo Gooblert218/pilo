@@ -7,6 +7,21 @@ use std::{
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
+// The browser worker owns a single Wasm instance per region. It allocates an
+// input, copies UTF-8 bytes into linear memory, and transfers ownership back.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn pilo_alloc(len: usize) -> *mut u8 {
+    Box::into_raw(vec![0u8; len].into_boxed_slice()).cast()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pilo_init(data: *mut u8, len: usize) -> bool {
+    let bytes = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, len)) };
+    Engine::load(&bytes).is_ok_and(|engine| ENGINE.set(engine).is_ok())
+}
+
 /// # Safety
 /// Pass a valid, null-terminated UTF-8 path to the bundled region.
 #[unsafe(no_mangle)]

@@ -3,4 +3,5 @@
 *.cmd text eol=crlf
 *.woff2 binary
 *.png binary
-/data/atlanta.json -diff -text
+/data/*.json -diff -text
+*.wasm binary

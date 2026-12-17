@@ -1,10 +1,14 @@
-use crate::{Mode, Point, Priority, Road, tour};
+use crate::{Mode, Point, Priority, Road, Turn, tour};
 use serde_json::{Value, json};
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+};
 
 #[derive(Clone, Copy)]
 struct Edge {
     to: usize,
+    car_state: usize,
     road: usize,
     access: u8,
     mm: u32,
@@ -15,6 +19,12 @@ pub struct Graph {
     roads: Vec<Road>,
     edges: Vec<Vec<Edge>>,
     connected: Vec<u8>,
+    cells: BTreeMap<(i32, i32), Vec<usize>>,
+}
+
+// 0.005° is about 450 m east-west across the Georgia packs.
+fn cell([lon, lat]: Point) -> (i32, i32) {
+    ((lon * 200.).floor() as i32, (lat * 200.).floor() as i32)
 }
 
 fn meters(a: Point, b: Point) -> f64 {
@@ -85,8 +95,45 @@ struct Leg {
     path: Vec<Edge>,
 }
 
+// At a restricted junction, the arrival road determines which exits are
+// legal. Split just those approaches into extra search states. Keep the
+// original point ID for geometry, stop matching, and non-car travel.
+fn restrict_turns(edges: &mut Vec<Vec<Edge>>, turns: Vec<Turn>) {
+    let mut rules: BTreeMap<(usize, usize), Vec<Turn>> = BTreeMap::new();
+    for turn in turns {
+        rules.entry((turn.1, turn.0)).or_default().push(turn);
+    }
+    let mut approaches = Vec::new();
+    let count = edges.len();
+    for (from, list) in edges.iter_mut().enumerate() {
+        for edge in list {
+            if let Some(restrictions) = rules.get(&(edge.to, edge.road)) {
+                edge.car_state = count + approaches.len();
+                approaches.push((from, edge.to, restrictions));
+            }
+        }
+    }
+    // Clone after assigning every arrival state, including adjacent junctions.
+    for (from, via, restrictions) in approaches {
+        let legal = edges[via]
+            .iter()
+            .copied()
+            .filter(|exit| {
+                restrictions
+                    .iter()
+                    .all(|&Turn(incoming, _, outgoing, only, uturn)| {
+                        let matches = exit.road == outgoing
+                            && (incoming != outgoing || !uturn || exit.to == from);
+                        matches == only
+                    })
+            })
+            .collect();
+        edges.push(legal);
+    }
+}
+
 impl Graph {
-    pub fn new(points: Vec<Point>, roads: Vec<Road>) -> Result<Self, String> {
+    pub fn new(points: Vec<Point>, mut roads: Vec<Road>, turns: Vec<Turn>) -> Result<Self, String> {
         let mut edges = vec![vec![]; points.len()];
         for (road, Road(_, _, _, forward, reverse, nodes)) in roads.iter().enumerate() {
             for pair in nodes.windows(2) {
@@ -99,6 +146,7 @@ impl Graph {
                     if access != 0 {
                         edges[from].push(Edge {
                             to,
+                            car_state: to,
                             road,
                             access,
                             mm,
@@ -108,7 +156,16 @@ impl Graph {
             }
         }
         let connected = components(&edges);
+        restrict_turns(&mut edges, turns);
+        for road in &mut roads {
+            road.5 = Vec::new();
+        }
+        let mut cells: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (i, &point) in points.iter().enumerate() {
+            cells.entry(cell(point)).or_default().push(i);
+        }
         Ok(Self {
+            cells,
             points,
             roads,
             edges,
@@ -116,13 +173,21 @@ impl Graph {
         })
     }
 
+    fn nearby(&self, point: Point, radius: f64) -> impl Iterator<Item = (f64, usize)> + '_ {
+        let (x, y) = cell(point);
+        (x.saturating_sub(2)..=x.saturating_add(2))
+            .flat_map(move |i| {
+                (y.saturating_sub(2)..=y.saturating_add(2))
+                    .filter_map(move |j| self.cells.get(&(i, j)))
+            })
+            .flatten()
+            .map(move |&i| (meters(self.points[i], point), i))
+            .filter(move |(d, _)| *d <= radius)
+    }
+
     fn snap(&self, point: Point, mode: Mode) -> Result<usize, String> {
-        self.points
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| self.connected[*i] & mode as u8 != 0)
-            .map(|(i, &p)| (meters(p, point), i))
-            .filter(|(d, _)| *d <= 450.)
+        self.nearby(point, 450.)
+            .filter(|(_, i)| self.connected[*i] & mode as u8 != 0)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, i)| i)
             .ok_or_else(|| "No accessible road nearby in this offline region.".into())
@@ -144,18 +209,24 @@ impl Graph {
         targets: &[usize],
         mode: Mode,
         priority: Priority,
-        avoid: &[bool],
+        conditions: &[u8],
     ) -> Vec<Leg> {
-        let mut dist = vec![u64::MAX; self.points.len()];
-        let mut prev = vec![None; self.points.len()];
-        let mut heap = BinaryHeap::from([Reverse((0, start))]);
+        let mut dist = vec![u64::MAX; self.edges.len()];
+        let mut prev = vec![None; self.edges.len()];
+        let mut heap = BinaryHeap::from([Reverse((0, start, start))]);
+        let mut arrivals = vec![None; targets.len()];
         dist[start] = 0;
         let mut remaining = targets.len();
-        while let Some(Reverse((cost, at))) = heap.pop() {
+        while let Some(Reverse((cost, at, point))) = heap.pop() {
             if cost != dist[at] {
                 continue;
             }
-            remaining -= targets.iter().filter(|&&n| n == at).count();
+            for (index, &target) in targets.iter().enumerate() {
+                if target == point && arrivals[index].is_none() {
+                    arrivals[index] = Some(at);
+                    remaining -= 1;
+                }
+            }
             if remaining == 0 {
                 break;
             }
@@ -163,9 +234,10 @@ impl Graph {
                 if edge.access & mode as u8 == 0 {
                     continue;
                 }
+                let busy = conditions[edge.to] & 1 != 0;
                 let base = match priority {
                     Priority::Shortest => edge.mm as u64,
-                    Priority::Fastest => self.duration(edge, mode),
+                    Priority::Fastest => self.duration(edge, mode) * if busy { 4 } else { 1 },
                     Priority::Quiet => {
                         // Road hierarchy is a proxy for traffic exposure while offline.
                         let factor = match self.roads[edge.road].1 {
@@ -175,21 +247,32 @@ impl Graph {
                             1 => 2,
                             _ => 1,
                         };
-                        self.duration(edge, mode) * factor
+                        self.duration(edge, mode) * factor * if busy { 16 } else { 1 }
                     }
                 };
-                let next = cost + base * if avoid[edge.to] { 20 } else { 1 };
-                if next < dist[edge.to] {
-                    dist[edge.to] = next;
-                    prev[edge.to] = Some((at, edge));
-                    heap.push(Reverse((next, edge.to)));
+                let next = cost + base * if conditions[edge.to] & 2 != 0 { 20 } else { 1 };
+                let state = if matches!(mode, Mode::Car) {
+                    edge.car_state
+                } else {
+                    edge.to
+                };
+                if next < dist[state] {
+                    dist[state] = next;
+                    prev[state] = Some((at, edge));
+                    heap.push(Reverse((next, state, edge.to)));
                 }
             }
         }
-        targets
-            .iter()
-            .map(|&target| {
+        arrivals
+            .into_iter()
+            .map(|target| {
                 let mut path = Vec::new();
+                let Some(target) = target else {
+                    return Leg {
+                        cost: u64::MAX,
+                        path,
+                    };
+                };
                 let mut node = target;
                 while let Some((from, edge)) = prev[node] {
                     path.push(edge);
@@ -210,19 +293,28 @@ impl Graph {
         mode: Mode,
         priority: Priority,
         obstacles: &[Point],
+        traffic: &[Point],
     ) -> Result<Value, String> {
         let nodes = stops
             .iter()
             .map(|&p| self.snap(p, mode))
             .collect::<Result<Vec<_>, _>>()?;
-        let avoid: Vec<_> = self
-            .points
-            .iter()
-            .map(|&p| obstacles.iter().any(|&report| meters(p, report) <= 75.))
-            .collect();
+        let mut conditions = vec![0; self.points.len()];
+        if matches!(mode, Mode::Car) {
+            for &point in traffic {
+                for (_, i) in self.nearby(point, 120.) {
+                    conditions[i] |= 1;
+                }
+            }
+        }
+        for &point in obstacles {
+            for (_, i) in self.nearby(point, 75.) {
+                conditions[i] |= 2;
+            }
+        }
         let legs: Vec<_> = nodes[..nodes.len() - 1]
             .iter()
-            .map(|&start| self.legs(start, &nodes, mode, priority, &avoid))
+            .map(|&start| self.legs(start, &nodes, mode, priority, &conditions))
             .collect();
         let mut costs: Vec<Vec<_>> = legs
             .iter()
@@ -244,7 +336,7 @@ impl Graph {
                 }
                 line.push(self.points[edge.to]);
                 mm += edge.mm as u64;
-                ms += self.duration(edge, mode);
+                ms += self.duration(edge, mode) * if conditions[edge.to] & 1 != 0 { 4 } else { 1 };
             }
             arrivals.push(line.len() - 1);
         }

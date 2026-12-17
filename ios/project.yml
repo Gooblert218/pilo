@@ -25,6 +25,7 @@ targets:
         SWIFT_VERSION: '5.0'
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Follow your position and plan a trip from your current location."
         SWIFT_OBJC_BRIDGING_HEADER: Pilo/Bridge.h
         OTHER_LDFLAGS: "$(inherited) -lpilo"
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(inherited) $(PROJECT_DIR)/Generated/simulator"

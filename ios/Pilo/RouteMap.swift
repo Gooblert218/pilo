@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RouteMap: UIViewRepresentable {
     let route: Route?
+    let tracking: Bool
 
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var current: UUID?
@@ -28,6 +29,7 @@ struct RouteMap: UIViewRepresentable {
     }
 
     func updateUIView(_ map: MLNMapView, context: Context) {
+        if map.showsUserLocation != tracking { map.showsUserLocation = tracking }
         guard context.coordinator.current != route?.id else { return }
         context.coordinator.current = route?.id
         if let old = map.annotations { map.removeAnnotations(old) }

@@ -30,6 +30,14 @@ main,
   inset: 0;
   overflow: hidden;
 }
+#basemap {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+}
 #map {
   touch-action: none;
   cursor: grab;
@@ -511,6 +519,8 @@ dialog .choice {
 }
 .pin {
   position: absolute;
+  top: 0;
+  left: 0;
   transform: translate(-50%, -50%);
   filter: drop-shadow(0 2px 3px #142e5d44);
 }
@@ -689,5 +699,126 @@ dialog .choice {
   }
   .entry input {
     font-size: 16px;
+  }
+}
+
+.launch {
+  display: flex;
+  gap: 9px;
+}
+#gps {
+  border-radius: 13px;
+  min-width: 83px;
+  font-size: 14px;
+  color: var(--blue);
+}
+#mic {
+  margin-left: auto;
+  margin-right: 10px;
+}
+#export {
+  margin-left: auto;
+}
+#drive .row {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#drive .outline {
+  min-height: 44px;
+  padding: 0 10px;
+}
+#grip {
+  display: none;
+}
+dialog {
+  max-height: 88dvh;
+  overflow: auto;
+}
+dialog .choice {
+  flex-direction: row;
+  justify-content: flex-start;
+  padding: 12px;
+  min-height: 48px;
+}
+form label {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+}
+form input {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  display: block;
+  width: 100%;
+  margin: 6px 0 14px;
+  padding: 10px;
+  font-size: 16px;
+}
+form [role='alert'] {
+  color: #a73324;
+}
+@media (max-width: 700px) {
+  #planner {
+    padding-top: 0;
+    max-height: 58%;
+    overscroll-behavior: contain;
+  }
+  #planner.collapsed {
+    max-height: none;
+  }
+  #planner.collapsed section {
+    display: none;
+  }
+  #planner.collapsed header {
+    margin-bottom: 0;
+  }
+  #grip {
+    display: flex;
+    height: 24px;
+    width: 100%;
+    touch-action: none;
+    position: sticky;
+    top: 0;
+    background: white;
+    z-index: 1;
+  }
+  #grip span {
+    background: #d1d7e0;
+    width: 42px;
+    height: 5px;
+    border-radius: 5px;
+  }
+  .controls {
+    bottom: calc(var(--sheet, 54%) + 16px);
+  }
+  .controls button {
+    width: 44px;
+    height: 44px;
+  }
+  footer {
+    bottom: var(--sheet, 54%);
+  }
+  #toast {
+    bottom: calc(var(--sheet, 54%) + 20px);
+  }
+  #region {
+    top: calc(12px + env(safe-area-inset-top));
+  }
+  .launch {
+    position: sticky;
+    bottom: -1px;
+    background: white;
+    padding: 4px 0;
+  }
+  #start {
+    font-size: 15px;
+  }
+}
+@media (max-width: 700px) and (max-height: 730px) {
+  .controls > div {
+    display: none;
+  }
+  #planner {
+    max-height: 60%;
   }
 }

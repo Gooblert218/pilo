@@ -15,7 +15,13 @@ struct Region {
     points: Vec<Point>,
     roads: Vec<Road>,
     places: Vec<Place>,
+    #[serde(default)]
+    turns: Vec<Turn>,
 }
+
+// Incoming road, via node, outgoing road, only-turn flag, U-turn flag.
+#[derive(Deserialize)]
+struct Turn(usize, usize, usize, bool, bool);
 
 // [street, map rank, mph, forward permissions, reverse permissions, node indices]
 #[derive(Deserialize)]
@@ -52,6 +58,8 @@ enum Request {
         priority: Priority,
         #[serde(default)]
         obstacles: Vec<Point>,
+        #[serde(default)]
+        traffic: Vec<Point>,
     },
 }
 
@@ -64,7 +72,7 @@ impl Engine {
     pub fn load(data: &[u8]) -> Result<Self, String> {
         let region: Region = serde_json::from_slice(data).map_err(|e| e.to_string())?;
         Ok(Self {
-            graph: Graph::new(region.points, region.roads)?,
+            graph: Graph::new(region.points, region.roads, region.turns)?,
             index: Index::new(region.places),
         })
     }
@@ -77,11 +85,13 @@ impl Engine {
                 mode,
                 priority,
                 obstacles,
+                traffic,
             } => {
-                if !(2..=12).contains(&stops.len()) || obstacles.len() > 64 {
+                if !(2..=12).contains(&stops.len()) || obstacles.len() > 64 || traffic.len() > 64 {
                     return Err("Choose 2–12 locations and at most 64 reports.".into());
                 }
-                self.graph.route(&stops, mode, priority, &obstacles)
+                self.graph
+                    .route(&stops, mode, priority, &obstacles, &traffic)
             }
         }
     }

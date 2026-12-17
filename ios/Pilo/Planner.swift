@@ -6,6 +6,12 @@ struct Place: Decodable, Identifiable {
     let point: [Double]
     var id: String { "\(name)@\(point)" }
 
+    init(location: [Double]) {
+        name = "My location"
+        detail = "GPS"
+        point = location
+    }
+
     init(from decoder: Decoder) throws {
         var fields = try decoder.unkeyedContainer()
         name = try fields.decode(String.self)
@@ -15,13 +21,18 @@ struct Place: Decodable, Identifiable {
 }
 
 struct Route: Decodable, Identifiable {
+    struct Step: Decodable {
+        let index: Int
+        let street: String
+    }
+    let steps: [Step]
     let line: [[Double]]
     let seconds: Int
     let meters: Int
     let order: [Int]
     let arrivals: [Int]
     let id = UUID()
-    enum CodingKeys: CodingKey { case line, seconds, meters, order, arrivals }
+    enum CodingKeys: CodingKey { case line, seconds, meters, order, arrivals, steps }
 }
 
 enum Travel: String, CaseIterable { case car, bike, walk }
@@ -64,10 +75,12 @@ actor Planner {
         try call(["action": "search", "query": query])
     }
 
-    func routes(_ stops: [Place], mode: Travel) throws -> [Route] {
+    func routes(_ stops: [Place], mode: Travel, avoid: Set<Priority>, reports: [RoadReport]) throws -> [Route] {
         try Priority.allCases.map { priority in
             try Task.checkCancellation()
             return try call(["action": "route", "mode": mode.rawValue,
+                             "traffic": reports.filter { $0.kind == "Traffic" }.map(\.point),
+                             "obstacles": avoid.contains(priority) ? reports.map(\.point) : [],
                              "priority": priority.rawValue, "stops": stops.map(\.point)])
         }
     }
