@@ -1,0 +1,31 @@
+name: Pilo
+options:
+  deploymentTarget:
+    iOS: '17.0'
+packages:
+  MapLibre:
+    url: https://github.com/maplibre/maplibre-gl-native-distribution
+    exactVersion: 7.1.0
+targets:
+  Pilo:
+    type: application
+    platform: iOS
+    sources:
+      - path: Pilo
+      - path: ../data/atlanta.json
+        buildPhase: resources
+      - path: Generated/style.json
+        buildPhase: resources
+    dependencies:
+      - package: MapLibre
+        product: MapLibre
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pilo.navigation
+        SWIFT_VERSION: '5.0'
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Pilo/Bridge.h
+        OTHER_LDFLAGS: "$(inherited) -lpilo"
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(inherited) $(PROJECT_DIR)/Generated/simulator"
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(inherited) $(PROJECT_DIR)/Generated/device"

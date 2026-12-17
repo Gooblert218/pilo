@@ -1,0 +1,133 @@
+"""Compile a small offline region from a Geofabrik Georgia extract."""
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+import re
+
+import osmium
+
+# west, south, east, north
+ATLANTA = (-84.46, 33.697, -84.313, 33.843)
+CAR, BIKE, WALK = 1, 2, 4
+# Display rank, typical uncongested urban speed in mph, default access.
+ROADS = {
+    "motorway": (5, 55, CAR), "trunk": (4, 40, CAR),
+    "primary": (4, 35, 7), "secondary": (3, 30, 7), "tertiary": (3, 25, 7),
+    "residential": (2, 20, 7), "unclassified": (2, 20, 7),
+    "living_street": (2, 10, 7), "service": (1, 8, 7),
+    "cycleway": (0, 0, BIKE), "footway": (0, 0, WALK), "steps": (0, 0, WALK),
+    "pedestrian": (0, 0, WALK), "path": (0, 0, WALK | BIKE),
+}
+
+
+def road_info(tags):
+    kind = tags.get("highway", "")
+    base = kind.removesuffix("_link")
+    if base not in ROADS or tags.get("area") == "yes":
+        return
+    rank, speed, access = ROADS[base]
+    if kind.endswith("_link"):
+        speed, rank = 20, 3
+    if tags.get("access") in ("no", "private", "customers"):
+        access = 0
+    for key, mask in [("vehicle", CAR | BIKE), ("motor_vehicle", CAR),
+                      ("motorcar", CAR), ("bicycle", BIKE), ("foot", WALK)]:
+        if tags.get(key) in ("no", "private", "dismount"):
+            access &= ~mask
+        elif tags.get(key) in ("yes", "designated", "permissive"):
+            access |= mask
+    if not access:
+        return
+    limit = re.match(r"^(\d+)( mph)?$", tags.get("maxspeed", ""))
+    if limit and speed:
+        speed = min(speed, int(limit[1]) * (1 if limit[2] else 0.6214))
+    oneway = tags.get("oneway", "yes" if base == "motorway" or
+                      tags.get("junction") == "roundabout" else "no")
+    restricted = CAR | (0 if tags.get("oneway:bicycle") == "no" else BIKE)
+    forward = access & ~restricted if oneway == "-1" else access
+    backward = access & ~restricted if oneway in ("yes", "1", "true") else access
+    return rank, max(1, round(speed)), forward, backward
+
+
+def land_type(tags):
+    if tags.get("natural") == "water" or tags.get("waterway") == "riverbank":
+        return "water"
+    if (tags.get("leisure") in ("park", "garden", "golf_course", "pitch", "playground")
+            or tags.get("landuse") in ("forest", "grass", "cemetery", "recreation_ground")
+            or tags.get("natural") in ("wood", "scrub", "grassland")):
+        return "park"
+    if tags.get("building"):
+        return "building"
+    if tags.get("amenity") in ("university", "college", "school", "hospital"):
+        return "campus"
+
+
+def build(source, bounds):
+    west, south, east, north = bounds
+    coords, ids, places = {}, {}, {}
+    points, roads = [], []
+    areas = defaultdict(list)
+
+    def index(tags, point):
+        name = tags.get("name", "")
+        number, street = tags.get("addr:housenumber"), tags.get("addr:street")
+        address = f"{number} {street}" if number and street else ""
+        if not (name and any(k in tags for k in ("amenity", "tourism", "leisure",
+                                                "shop", "office", "railway", "building"))):
+            name = ""
+        if name or address:
+            key = name or address
+            subtitle = address if name and address else "Atlanta, GA"
+            places.setdefault((key, subtitle), [key, subtitle, point])
+
+    def node_id(ref):
+        if ref not in ids:
+            ids[ref] = len(points)
+            points.append(coords[ref])
+        return ids[ref]
+
+    def inside(loc):
+        return loc.valid() and west <= loc.lon <= east and south <= loc.lat <= north
+
+    nodes = osmium.FileProcessor(source, osmium.osm.NODE)
+    for node in nodes.with_filter(osmium.filter.KeyFilter("name", "addr:housenumber")):
+        if inside(node.location):
+            index(node.tags, [round(node.lon, 6), round(node.lat, 6)])
+    ways = osmium.FileProcessor(source).with_locations("sparse_mem_array")
+    for way in ways.with_filter(osmium.filter.EntityFilter(osmium.osm.WAY)):
+        if not way.tags or not way.nodes or not inside(way.nodes[0].location):
+            continue
+        refs = []
+        for node in way.nodes:
+            if not inside(node.location):
+                break
+            refs.append(node.ref)
+            coords[node.ref] = [round(node.lon, 6), round(node.lat, 6)]
+        if len(refs) < 2 or len(refs) != len(way.nodes):
+            continue
+        tags = way.tags
+        if way.is_closed() and len(refs) >= 4:
+            ring = [coords[n] for n in refs]
+            kind = land_type(tags)
+            if kind:
+                areas[kind].append(ring)
+            index(tags, [round(sum(axis) / (len(ring)-1), 6) for axis in zip(*ring[:-1])])
+        info = road_info(tags)
+        if info:
+            roads.append([tags.get("name", tags.get("ref", "")), *info,
+                          [node_id(n) for n in refs]])
+    return {"bounds": bounds, "points": points, "roads": roads,
+            "areas": areas, "places": list(places.values())}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pbf")
+    parser.add_argument("--bounds", type=float, nargs=4, default=ATLANTA)
+    parser.add_argument("--out", type=Path, default=Path("data/atlanta.json"))
+    args = parser.parse_args()
+    result = build(args.pbf, args.bounds)
+    for name, values in result.items():
+        print(name, len(values))
+    args.out.write_text(json.dumps(result, separators=(",", ":")), encoding="utf-8")

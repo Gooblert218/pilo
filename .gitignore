@@ -1,0 +1,15 @@
+/target/
+/.tools/
+/node_modules/
+*.log
+.DS_Store
+xcuserdata/
+DerivedData/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+*.osm.pbf
+/ios/Generated/
+/ios/Pilo.xcodeproj/

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Pilo · Atlanta</title>
+    <link rel="icon" href="/icon.png" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main>
+      <canvas id="map" aria-label="Street map of Atlanta. Drag to pan and scroll to zoom."></canvas>
+      <div id="pins"></div>
+      <aside id="planner" class="surface">
+        <header>
+          <div class="brand"><img src="mark.svg" alt="" />Pilo</div>
+          <button id="new" class="outline"><i data-icon="plus"></i>New route</button>
+        </header>
+        <section id="plan">
+          <div id="modes" class="segment" aria-label="Travel mode"></div>
+          <div class="fields">
+            <div id="stops"></div>
+            <button id="swap" class="tool" aria-label="Reverse route">
+              <i data-icon="arrow-up-down"></i>
+            </button>
+          </div>
+          <button id="add"><i data-icon="circle-plus"></i>Add stop</button>
+          <div id="results" hidden></div>
+          <div id="options">
+            <div class="heading">
+              <h1>Route options</h1>
+              <button id="share" class="tool" aria-label="Share route">
+                <i data-icon="share-2"></i>
+              </button>
+            </div>
+            <div id="routes"></div>
+            <label class="avoid"><input id="avoid" type="checkbox" />Account for obstacles</label>
+          </div>
+          <div id="status" role="status">Opening Atlanta map…</div>
+          <button class="primary" id="start" disabled>Preview routes</button>
+        </section>
+        <section id="drive" hidden></section>
+      </aside>
+      <button id="region" class="surface">
+        <span class="dot"></span>Atlanta, GA<i data-icon="chevron-down"></i>
+      </button>
+      <div class="controls">
+        <button id="report" aria-label="Report an obstacle" class="surface">
+          <i data-icon="triangle-alert"></i>
+        </button>
+        <div class="surface">
+          <button id="in" aria-label="Zoom in"><i data-icon="plus"></i></button>
+          <button id="out" aria-label="Zoom out"><i data-icon="minus"></i></button>
+        </div>
+        <button id="center" class="surface" aria-label="Fit route">
+          <i data-icon="locate-fixed"></i>
+        </button>
+      </div>
+      <footer>
+        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener"
+          >© OpenStreetMap contributors</a
+        >
+      </footer>
+      <div id="toast" role="status" hidden></div>
+      <dialog>
+        <div id="dialogBody"></div>
+        <button id="close" class="tool" aria-label="Close"><i data-icon="x"></i></button>
+      </dialog>
+    </main>
+  </body>
+</html>
