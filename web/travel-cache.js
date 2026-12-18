@@ -223,7 +223,7 @@ function load(key) {
 }
 export async function mapResource({ url }) {
   const key = url.slice('pilo://'.length).split('?')[0]
-  if (!/^(tiles\/(?:\d+|buildings)\/\d+\/\d+|glyphs\/\d+-\d+)$/.test(key))
+  if (!/^(tiles\/(?:\d+|buildings|limits)\/\d+\/\d+|glyphs\/\d+-\d+)$/.test(key))
     throw Error('Invalid map request')
   // MapLibre transfers this buffer to a worker. A concurrent reader needs its own copy.
   return { data: (await load(key)).bytes.slice(0) }
@@ -355,6 +355,18 @@ export async function saveTrip(stops, mode, route, local, started, update) {
       if (record.complete) update('Map saved offline')
       else if (failed) update('Route saved · Partial map', true)
       else update('Partial map · Download limit')
+    }
+    // Optional limits come last. A missing road attribute must not downgrade
+    // an otherwise complete offline trip or compete with street downloads.
+    if (mode === 'car' && record.complete) {
+      let count = keys.length
+      for (const key of addresses) {
+        if (id !== run || ++count > MAX_TILES || downloaded >= MAX_DOWNLOAD || !navigator.onLine)
+          break
+        const part = await load(key.replace('addresses/', 'tiles/limits/')).catch(() => null)
+        if (!part) break
+        downloaded += part.download
+      }
     }
   } catch {
     if (id === run) update('Can’t save offline · Check storage')

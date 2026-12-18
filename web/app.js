@@ -1,9 +1,13 @@
 import { DRIVE_SCALE } from './overlay.js'
-import { addressSuggestions, mergeResults } from './addresses.js'
+import { addressSuggestions, mergeResults, streetQuery } from './addresses.js'
 import { NationalMap, online, searchUS } from './national.js'
 import { distance } from './projection.js'
-import { Reports, community, kinds, accountForm } from './community.js'
-import { Guidance } from './guidance.js'
+import { Reports, community, kinds, accountForm, correctionForm } from './community.js'
+import { appearanceControl } from './appearance.js'
+import { SpeedDisplay, showLanes, turnIcon } from './driving.js'
+import { arrivalInfo, editArrival } from './arrival.js'
+import { visiblePlaces } from './places.js'
+import { Guidance, Deviation, followScale } from './guidance.js'
 import {
   regions,
   loadCatalog,
@@ -127,11 +131,28 @@ function restore(item) {
   $('status').textContent = 'Saved route · ' + new Date(item.used).toLocaleDateString()
 }
 
+function navigationSettings() {
+  modal('Navigation settings', 'Choose a map appearance. System follows your device.')
+  $('dialogBody').append(appearanceControl())
+  const label = document.createElement('label')
+  label.className = 'avoid'
+  const input = document.createElement('input')
+  input.type = 'checkbox'
+  input.checked = localStorage.getItem('speedAlert') === 'on'
+  input.onchange = () => localStorage.setItem('speedAlert', input.checked ? 'on' : 'off')
+  label.append(input, 'Highlight speed above the mapped limit')
+  const note = document.createElement('p')
+  note.textContent =
+    'Speed limits and lane guidance appear where data is available. Always follow posted signs.'
+  $('dialogBody').append(label, note)
+}
+$('driveSettings').onclick = navigationSettings
 function settings() {
   modal(
     'Saved trips',
     'Frequent trips stay on this device. Saved maps follow the route, including nearby streets.',
   )
+  action('Navigation settings', 'settings-2', navigationSettings)
   const list = document.createElement('div')
   $('dialogBody').append(list)
   inventory()
@@ -324,13 +345,29 @@ function renderFields() {
     }
     $('stops').append(row)
   })
+  updateArrival()
   $('add').disabled = stops.length >= 12
   $('swap').disabled = !stops.every(Boolean)
+}
+
+function updateArrival(route) {
+  const stop = stops.at(-1)
+  $('editArrival').hidden = !map?.gl || !stop || !$('results').hidden
+  if (stop)
+    $('editArrival').querySelector('span').textContent =
+      stop[3] || (route && distance(stop[2], route.line.at(-1)) >= 20)
+        ? arrivalInfo(stop, route)
+        : 'Choose arrival point'
+}
+$('editArrival').onclick = () => {
+  cancelReport()
+  editArrival(map, stops.at(-1), mode, (place) => setStop(stops.length - 1, place))
 }
 
 function hideResults() {
   searchId++
   $('results').hidden = true
+  updateArrival(map?.routes[choice])
   $('options').hidden = !map?.routes.length
 }
 document.addEventListener('pointerdown', (e) => {
@@ -342,13 +379,15 @@ async function showResults(index, text, submit = false) {
   $('options').hidden = true
   const box = $('results')
   box.hidden = false
+  $('editArrival').hidden = true
   box.replaceChildren()
   try {
-    const query = text.trim()
+    const query = streetQuery(text.trim())
+    const near = stops.find((p, i) => i !== index && p)?.[2] ?? map.location?.()
     let results = []
     if (query) {
       if (submit) box.textContent = 'Searching…'
-      const addresses = addressSuggestions(query, () => id === searchId)
+      const addresses = addressSuggestions(query, () => id === searchId, near)
       const remote =
         submit && (navigator.onLine || /^[-.0-9 ,]+$/.test(query))
           ? searchUS(query).catch((error) => ({ error }))
@@ -370,9 +409,9 @@ async function showResults(index, text, submit = false) {
         }
       }
       const [indexed, onlineResults] = await Promise.all([addresses, remote])
-      const local = [...indexed, ...results, ...prior]
+      const local = [...indexed, ...results, ...prior, ...visiblePlaces(map.gl, query)]
       if (onlineResults.error && !local.length) throw onlineResults.error
-      results = mergeResults(query, [...local, ...(onlineResults.error ? [] : onlineResults)])
+      results = mergeResults(query, [...local, ...(onlineResults.error ? [] : onlineResults)], near)
     }
     if (id !== searchId) return
     box.replaceChildren()
@@ -419,7 +458,14 @@ async function showResults(index, text, submit = false) {
       const button = document.createElement('button')
       button.innerHTML = icon('map-pin') + '<span></span>'
       const detail = document.createElement('small')
-      detail.textContent = result[1]
+      const gap = near ? distance(near, result[2]) : null
+      detail.textContent = [
+        result[1],
+        result[3]?.kind,
+        gap === null ? null : miles({ meters: gap }),
+      ]
+        .filter(Boolean)
+        .join(' · ')
       button.lastChild.append(result[0], detail)
       button.onclick = () => setStop(index, result)
       box.append(button)
@@ -450,6 +496,7 @@ function chooseAddress(hits, index = stops.length - 1) {
     modal(name, detail)
     action('Set destination', 'map-pin', () => setStop(index, hits[0]))
     action('Start here', 'locate', () => setStop(0, hits[0]))
+    action('Suggest a map correction', 'map-pinned', () => suggestCorrection(hits[0][2]))
   } else {
     modal('Choose an address', detail)
     for (const hit of hits.slice(0, 8)) action(hit[0], 'map-pin', () => setStop(index, hit))
@@ -460,6 +507,7 @@ function focusField(i) {
 }
 
 function clearRoutes() {
+  map.destination = null
   if (map.addresses) map.addresses.destination = null
   stopSaving()
   version++
@@ -541,8 +589,10 @@ async function plan(fit = true) {
 }
 
 function showRoutes(routes, remote, fit) {
+  map.destination = stops.at(-1)
   if (map.addresses)
-    map.addresses.destination = stops.at(-1)[1].startsWith('Estimated') ? null : stops.at(-1)[2]
+    map.addresses.destination =
+      map.destination[3] || map.destination[1].startsWith('Estimated') ? null : map.destination[2]
   $('center').setAttribute('aria-label', 'Fit route')
   remotePlan = remote
   map.routes = routes
@@ -580,6 +630,7 @@ function select(index, fit = false) {
     $('routes').append(button)
   })
   $('avoid').checked = avoid[choice]
+  updateArrival(map.routes[choice])
   const order = map.routes[choice].order
   const reordered = order.some((v, i) => i !== v)
   $('status').textContent = reordered
@@ -638,12 +689,16 @@ async function share() {
 }
 $('share').onclick = share
 $('export').onclick = () => exportTrack(map.routes[choice], stops)
-$('in').onclick = () => map.zoom(1.4)
-$('out').onclick = () => map.zoom(1 / 1.4)
+function zoomBy(factor) {
+  if (navigation) navigation.follow = false
+  map.zoom(factor)
+}
+$('in').onclick = () => zoomBy(1.4)
+$('out').onclick = () => zoomBy(1 / 1.4)
 $('center').onclick = () => {
   if (navigation && map.position) {
     navigation.follow = true
-    map.scale = DRIVE_SCALE
+    map.scale = navigation.scale ?? DRIVE_SCALE
     map.updatePosition(map.position, true)
   } else if (!map.routes.length && map.locate) map.locate()
   else map.fit()
@@ -711,6 +766,35 @@ function reportAt(name, point) {
     .then(() => toast(reports.user ? 'Report shared' : 'Report saved on this device'))
     .catch((error) => toast(error.message))
 }
+function suggestCorrection(point) {
+  if (!reports.user) {
+    modal('Suggest a map correction', 'Sign in to send a correction to the server operator.')
+    accountForm($('dialogBody'), (user) => {
+      reports.user = user
+      dialog.close()
+      suggestCorrection(point)
+    })
+    return
+  }
+  if (!point) {
+    toast('Tap the location that needs a correction.')
+    $('map').style.cursor = 'crosshair'
+    $('map').onclick = (e) => {
+      cancelReport()
+      suggestCorrection(map.pointAt(e.clientX, e.clientY))
+    }
+    return
+  }
+  if (!inRegion('usa', point)) return toast('Choose a location within the US.')
+  modal(
+    'Suggest a map correction',
+    'The server operator will receive your username, this location and your note for review. Leave out personal details.',
+  )
+  correctionForm($('dialogBody'), point, () => {
+    dialog.close()
+    toast('Correction sent for review.')
+  })
+}
 $('report').onclick = () => {
   if (map.reports.length >= 64) {
     toast('The map already has 64 active reports.')
@@ -736,6 +820,7 @@ $('report').onclick = () => {
       }
     })
   }
+  if (!position) action('Suggest a map correction', 'map-pinned', () => suggestCorrection())
 }
 function cancelReport() {
   $('map').style.cursor = ''
@@ -772,13 +857,13 @@ function useLocation(start = false) {
         (distance(point, map.routes[choice].line[0]) < 40 ||
           (!navigator.onLine && new Guidance(map.routes[choice]).match(point).offset < 40))
       ) {
-        begin(point)
+        begin(point, coords)
         return
       }
       stops[0] = ['My location', 'GPS', point]
       renderFields()
       await plan()
-      if (start && version === id + 1 && map.routes.length) begin(point)
+      if (start && version === id + 1 && map.routes.length) begin(point, coords)
       else if (!start && stops.includes(null)) focusField(stops.indexOf(null))
     },
     () => toast('Could not get a location. Check location permission and try again.'),
@@ -790,6 +875,7 @@ function endNavigation() {
   window.speechSynthesis?.cancel()
   if (navigation.watch !== undefined) navigator.geolocation.clearWatch(navigation.watch)
   navigation.lock?.release()
+  navigation.speedDisplay.hide()
   navigation = null
   document.body.classList.remove('driving')
   $('new').before($('mic'))
@@ -821,10 +907,17 @@ async function keepAwake() {
 }
 document.addEventListener('visibilitychange', keepAwake)
 
-function begin(firstFix) {
+function begin(firstFix, coords) {
   cancelReport()
   expand(true)
-  const tripState = (navigation = { follow: true })
+  const tripState = (navigation = { follow: true, speedDisplay: new SpeedDisplay() })
+  const deviation = new Deviation()
+  let speed = 0
+  const spokenCues = new Set()
+  function updateSpeed(fix, match) {
+    speed = Number.isFinite(fix.speed) && fix.speed > 0 ? fix.speed : 0
+    if (mode === 'car') tripState.speedDisplay.update(fix.speed, match, fix.accuracy)
+  }
   keepAwake()
   remember(true)
   let route = map.routes[choice],
@@ -842,8 +935,6 @@ function begin(firstFix) {
     plan()
   }
   let voice = null,
-    spoken = null,
-    misses = 0,
     planning = false,
     retryAfter = 0
   $('voice').setAttribute('aria-pressed', 'false')
@@ -861,28 +952,34 @@ function begin(firstFix) {
         toast('No local English voice available.')
         return
       }
-      spoken = null
+      spokenCues.clear()
     }
     $('voice').setAttribute('aria-pressed', Boolean(voice))
     $('voice').innerHTML = icon(voice ? 'volume-2' : 'volume-x')
   }
   function show(point, at) {
-    const { text, units, remaining, cue } = guide.directions(at)
+    const { text, units, remaining, cue, meters, speech, lanes, modifier } = guide.directions(
+      at,
+      speed,
+    )
+    const scale = followScale(mode, speed, meters)
+    map.turnMeters = meters
+    tripState.scale = tripState.scale ? 0.55 * tripState.scale + 0.45 * scale : scale
+    if (tripState.follow) map.scale = tripState.scale
+    showLanes(mode === 'car' ? lanes : null)
+    $('tripProgress').firstChild.style.transform =
+      'scaleX(' + Math.max(0, 1 - remaining / (guide.total || 1)) + ')'
     const destination = destinations.at(-1)
     $('arrivalAddress').hidden = remaining > 220
     $('arrivalAddress').textContent =
       (destination[1].startsWith('Estimated') ? 'Estimated · ' : '') + destination[0]
-    $('street').textContent = text
+    const note = arrivalInfo(destination, route)
+    $('lastStretch').hidden = remaining > 220 || (!destination[3] && !note.includes('Route ends'))
+    $('lastStretch').textContent = note
+    const shortOfPin = !remaining && distance(destination[2], route.line.at(-1)) >= 20
+    $('street').textContent = shortOfPin ? 'End of route' : text
     $('turnDistance').textContent = units?.replace(/^in /, '') || 'Destination'
-    $('turnIcon').innerHTML = icon(
-      !remaining
-        ? 'flag'
-        : text.includes('right')
-          ? 'arrow-right'
-          : text.includes('left')
-            ? 'arrow-left'
-            : 'navigation',
-    )
+    $('turnIcon').innerHTML = turnIcon(text, modifier, icon)
     const seconds = (remaining / guide.total) * route.seconds
     $('eta').textContent = new Date(Date.now() + seconds * 1000).toLocaleTimeString([], {
       hour: 'numeric',
@@ -891,11 +988,18 @@ function begin(firstFix) {
     $('remaining').textContent = remaining
       ? minutes({ seconds }) + ' min · ' + miles({ meters: remaining })
       : 'Trip complete'
-    if (voice && cue !== spoken && !window.speechSynthesis.speaking) {
-      const utterance = new SpeechSynthesisUtterance(text + ' ' + (units || ''))
+    if (
+      voice &&
+      !spokenCues.has(cue) &&
+      (!window.speechSynthesis.speaking || cue === 'arrival' || cue.endsWith('/near'))
+    ) {
+      if (window.speechSynthesis.speaking) window.speechSynthesis.cancel()
+      const utterance = new SpeechSynthesisUtterance(
+        shortOfPin ? 'End of route. Check the pin for your destination.' : speech,
+      )
       utterance.voice = voice
       window.speechSynthesis.speak(utterance)
-      spoken = cue
+      spokenCues.add(cue)
     }
     map.updatePosition(point, tripState.follow)
     const near = map.reports.find(
@@ -911,6 +1015,7 @@ function begin(firstFix) {
     }
     if (!remaining) {
       tripState.arrived = true
+      tripState.speedDisplay.hide()
       if (tripState.watch !== undefined) navigator.geolocation.clearWatch(tripState.watch)
       tripState.lock?.release()
     }
@@ -920,27 +1025,43 @@ function begin(firstFix) {
   map.draw()
   const initial = guide.match(firstFix)
   map.bearing = initial.bearing
-  show(firstFix, initial.at)
+  updateSpeed(coords, initial)
+  show(firstFix, initial.offset < 40 ? initial.at : 0)
   if (tripState.arrived) return
+  function weakSignal() {
+    if (tripState !== navigation || tripState.arrived) return
+    deviation.count = 0
+    tripState.speedDisplay.hide()
+    showLanes(null)
+    $('arrivalAddress').hidden = $('lastStretch').hidden = true
+    $('turnIcon').innerHTML = icon('locate')
+    $('street').textContent = 'Checking your position'
+    $('turnDistance').textContent = 'Weak GPS'
+  }
   tripState.watch = navigator.geolocation.watchPosition(
     async ({ coords }) => {
-      if (tripState !== navigation || tripState.arrived || planning || coords.accuracy > 65) return
+      if (tripState !== navigation || tripState.arrived || planning) return
+      if (coords.accuracy > 65) return weakSignal()
       const point = [coords.longitude, coords.latitude]
       if (!inRegion('usa', point)) return
       const match = guide.match(point)
       map.bearing =
         Number.isFinite(coords.heading) && coords.speed > 1 ? coords.heading : match.bearing
-      if (match.offset < Math.max(40, coords.accuracy)) {
-        misses = 0
+      const status = deviation.check(match.offset, coords.accuracy, Date.now())
+      updateSpeed(coords, status === 'on' ? match : null)
+      if (status === 'on') {
         show(match.point, match.at)
         return
       }
+      showLanes(null)
+      $('arrivalAddress').hidden = $('lastStretch').hidden = true
+      $('turnIcon').innerHTML = icon('locate')
       map.updatePosition(point, tripState.follow)
       $('street').textContent = 'Checking your position'
-      $('turnDistance').textContent = 'Off route'
-      if (++misses < 3 || Date.now() < retryAfter) return
+      $('turnDistance').textContent = status === 'uncertain' ? 'Weak GPS' : 'Off route'
+      if (status !== 'reroute' || Date.now() < retryAfter) return
       $('street').textContent = 'Finding a new route'
-      misses = 0
+      deviation.count = 0
       planning = true
       try {
         const outstanding = destinations.filter(
@@ -956,7 +1077,7 @@ function begin(firstFix) {
         if (navigation !== tripState) return
         destinations = next.order.map((i) => revised[i])
         guide = new Guidance(next)
-        spoken = null
+        spokenCues.clear()
         route = next
         stops = revised
         renderFields()
@@ -979,7 +1100,7 @@ function begin(firstFix) {
         planning = false
       }
     },
-    () => toast('Location unavailable. Waiting for a new fix.'),
+    weakSignal,
     geoOptions,
   )
 }

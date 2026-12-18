@@ -3,6 +3,7 @@ mod archives;
 mod buildings;
 mod catalog;
 mod community;
+mod limits;
 mod national;
 mod shell;
 mod tiles;
@@ -73,6 +74,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = app
         .route("/tiles/{z}/{x}/{y}", get(tiles::tile))
+        .route("/tiles/aerial/{z}/{x}/{y}", get(tiles::aerial))
+        .route(
+            "/tiles/limits/{x}/{y}",
+            get(limits::tile).layer(tower_http::compression::CompressionLayer::new()),
+        )
         .route(
             "/tiles/buildings/{x}/{y}",
             get(buildings::tile).layer(tower_http::compression::CompressionLayer::new()),

@@ -23,19 +23,20 @@ struct Region: Identifiable, Hashable {
         } ?? usa
     }
 
-    func style(server: String) -> URL? {
+    func style(server: String, night: Bool = false) -> URL? {
+        let suffix = night ? "-night" : ""
         if let origin = Region.serverURL(server),
-           let path = Bundle.main.url(forResource: "streets", withExtension: "json", subdirectory: "Maps"),
+           let path = Bundle.main.url(forResource: "streets" + suffix, withExtension: "json", subdirectory: "Maps"),
            let template = try? String(contentsOf: path, encoding: .utf8) {
             let base = origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let style = template.replacingOccurrences(of: "pilo://", with: base + "/")
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("streets.json")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("streets" + suffix + ".json")
             do {
                 try style.write(to: file, atomically: true, encoding: .utf8)
                 return file
             } catch { return nil }
         }
-        return Bundle.main.url(forResource: id + "-style", withExtension: "json", subdirectory: "Maps")
+        return Bundle.main.url(forResource: id + "-style" + suffix, withExtension: "json", subdirectory: "Maps")
     }
 
     static func serverURL(_ server: String) -> URL? {

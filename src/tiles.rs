@@ -1,5 +1,5 @@
 //! Stable URLs let devices reuse map tiles across trips and tile-set versions.
-//! Only the fixed OpenFreeMap dataset and font are accessible through this handler.
+//! The only upstreams are OpenFreeMap and the optional USGS aerial basemap.
 use axum::{
     body::Bytes,
     extract::Path,
@@ -103,4 +103,35 @@ pub async fn glyphs(Path(range): Path<String>) -> Result<impl IntoResponse, Stat
     }
     let _permit = LIMIT.acquire().await.map_err(|_| DOWN)?;
     resource(format!("{HOST}/fonts/Noto%20Sans%20Regular/{range}.pbf")).await
+}
+
+pub async fn aerial(
+    Path((z, x, y)): Path<(u8, u32, u32)>,
+) -> Result<impl IntoResponse, StatusCode> {
+    static IMAGES: Semaphore = Semaphore::const_new(2);
+    if !(12..=16).contains(&z) || x >= 1 << z || y >= 1 << z {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let _permit = IMAGES.acquire().await.map_err(|_| DOWN)?;
+    let url = format!(
+        "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}"
+    );
+    let response = CLIENT
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| DOWN)?
+        .error_for_status()
+        .map_err(|_| DOWN)?;
+    let body = response.bytes().await.map_err(|_| DOWN)?;
+    if !body.starts_with(&[0xff, 0xd8]) {
+        return Err(DOWN);
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "private, max-age=86400"),
+        ],
+        body,
+    ))
 }

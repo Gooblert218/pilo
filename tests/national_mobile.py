@@ -16,6 +16,9 @@ def mock(request):
     if url.path.startswith("/addresses/"):
         tiles.append(url.path)
         request.fulfill(json=[["31 Broadway", "New York, NY 10001", end]])
+    elif url.path.startswith("/tiles/limits/"):
+        tiles.append(url.path)
+        request.fulfill(json=[[30, [start, turn]]])
     elif url.path.startswith(("/tiles/", "/glyphs/")):
         tiles.append(url.path)
         request.fulfill(status=200, body=b"", content_type="application/x-protobuf")
@@ -30,7 +33,9 @@ def mock(request):
         else:
             assert body["stops"] == [start, end]
             request.fulfill(json=[dict(line=[start, turn, end], arrivals=[0, 2], order=[0, 1],
-                                       steps=[dict(index=1, street="34th St", modifier="right")],
+                                       steps=[dict(index=1, street="34th St", modifier="right",
+                                                   lanes=[dict(valid=False, indications=["straight"]),
+                                                          dict(valid=True, indications=["right"])])],
                                        meters=1065, seconds=210)])
     else:
         request.continue_()
@@ -54,6 +59,20 @@ with sync_playwright() as driver:
     assert not requests
     page.get_by_text("Search for ",exact=False).first.tap()
     page.locator("#results button").first.tap()
+    page.locator(".brand").tap()
+    page.locator("#editArrival").tap()
+    page.locator("#arrivalKinds").get_by_text("Parking").tap()
+    page.touchscreen.tap(230, 400)
+    page.wait_for_timeout(300)
+    page.locator("#applyArrival").tap()
+    page.locator(".brand").tap()
+    expect(page.locator("#editArrival")).to_contain_text("Parking")
+    page.locator("#editArrival").tap()
+    page.locator("#resetArrival").tap()
+    page.locator(".brand").tap()
+    expect(page.locator("#editArrival")).to_have_text("Choose arrival point")
+    page.emulate_media(color_scheme="dark")
+    expect(page.locator("html")).to_have_attribute("data-theme", "night")
     page.get_by_text("Navigate from my location", exact=True).tap()
     page.evaluate("""() => {
         navigator.geolocation.watchPosition = cb => { window.fix = cb; return 5 }
@@ -66,6 +85,24 @@ with sync_playwright() as driver:
     assert 115 < car["x"] < 245 and 130 < car["y"] < 530, car
     assert page.locator(".pin.end").bounding_box()["x"] - car["x"] > 1450
     expect(page.locator("#mic")).to_be_visible()
+    expect(page.locator("#lanes .recommended")).to_have_text("→")
+    page.locator("#driveSettings").tap()
+    page.get_by_text("Day", exact=True).tap()
+    page.get_by_label("Highlight speed above the mapped limit").check()
+    page.locator("#close").tap()
+    expect(page.locator("html")).to_have_attribute("data-theme", "day")
+    page.evaluate("p => window.fix({coords:{longitude:p[0],latitude:p[1],accuracy:4,speed:16}})", start)
+    expect(page.locator("#mph")).to_have_text("36")
+    expect(page.locator("#limit strong")).to_have_text("30")
+    expect(page.locator("#speed")).to_have_class("over")
+    page.evaluate("p => window.fix({coords:{longitude:p[0],latitude:p[1],accuracy:95,speed:16}})", start)
+    expect(page.locator("#turnDistance")).to_have_text("Weak GPS")
+    expect(page.locator("#speed")).to_be_hidden()
+    expect(page.locator("#lanes")).to_be_hidden()
+    page.evaluate("p => window.fix({coords:{longitude:p[0],latitude:p[1],accuracy:4,speed:16}})", start)
+    expect(page.locator("#speed")).to_be_visible()
+    expect(page.locator("#lanes")).to_be_visible()
+    expect(page.locator("#street")).to_have_text("Turn right onto 34th St")
     assert [r["action"] for r in requests] == ["search", "route"]
     expect(page.locator("#driveCache")).to_have_text("Map saved offline", timeout=10000)
     assert not external and any(path.startswith("/tiles/14/") for path in tiles)
@@ -101,6 +138,7 @@ with sync_playwright() as driver:
     }""") == "31 Broadway"
     page.evaluate("p => window.fix({coords:{longitude:p[0],latitude:p[1],accuracy:5}})", turn)
     expect(page.locator("#street")).to_have_text("Reach destination")
+    expect(page.locator("#lanes")).to_be_hidden()
     page.evaluate("p => window.fix({coords:{longitude:p[0],latitude:p[1],accuracy:5}})", end)
     expect(page.locator("#street")).to_have_text("Arrived")
     expect(page.locator("#arrivalAddress")).to_have_text("Destination park")

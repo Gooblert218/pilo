@@ -1,5 +1,4 @@
-import { project, unproject, eastScale } from './projection.js'
-import { distances } from './trip.js'
+import { project, unproject, eastScale, distances } from './projection.js'
 
 function describe(step, points) {
   const { index, street, modifier, maneuver, exit } = step
@@ -9,6 +8,8 @@ function describe(step, points) {
   if (maneuver === 'off ramp') return 'Take the exit' + onto
   if (maneuver === 'merge') return 'Merge' + onto
   if (modifier === 'uturn') return 'Make a U-turn' + onto
+  if (maneuver === 'fork' && modifier) return 'Keep ' + modifier.replace('slight ', '') + onto
+  if (modifier?.startsWith('slight ')) return 'Bear ' + modifier.slice(7) + onto
   if (modifier?.includes('left') || modifier?.includes('right')) return 'Turn ' + modifier + onto
   if (modifier === 'straight') return 'Continue' + onto
   return instruction(points, index, street || 'the path')
@@ -37,6 +38,8 @@ export class Guidance {
     this.steps = route.steps.map((step) => ({
       at: this.lengths[step.index],
       text: describe(step, this.points),
+      lanes: step.lanes,
+      modifier: step.modifier,
     }))
     this.progress = 0
   }
@@ -90,10 +93,17 @@ export class Guidance {
     return result
   }
 
-  directions(at) {
+  directions(at, speed = 0) {
     this.progress = at
     const remaining = this.total - at
-    if (remaining <= 12) return { text: 'Arrived', remaining: 0, cue: 'arrival' }
+    if (remaining <= 12)
+      return {
+        text: 'Arrived',
+        remaining: 0,
+        meters: 0,
+        cue: 'arrival',
+        speech: 'You have arrived.',
+      }
     const next = this.steps.find((step) => step.at > at + 5)
     const stop = this.route.arrivals.findIndex((i) => this.lengths[i] > at + 12)
     const stopAt = this.lengths[this.route.arrivals[stop]] ?? this.total
@@ -109,9 +119,46 @@ export class Guidance {
         ? 'Reach destination'
         : 'Reach stop ' + stop
       : next.text
-    // Repeat a distant announcement on approach, even when the next two
-    // turns happen to share a street name.
-    const cue = target + '/' + (meters > 400 ? 'ahead' : meters > 55 ? 'approach' : 'near')
-    return { text, units, remaining, cue }
+    const approach = Math.max(300, speed * 18)
+    const close = Math.max(30, speed * 4)
+    const cue = target + '/' + (meters > approach ? 'ahead' : meters > close ? 'approach' : 'near')
+    const spokenDistance = units.slice(3).replace(' ft', ' feet').replace(' mi', ' miles')
+    const speech = meters <= close && !atStop ? text : 'In ' + spokenDistance + ', ' + text
+    return {
+      text,
+      units,
+      remaining,
+      cue,
+      speech,
+      meters,
+      modifier: atStop ? 'stop' : next.modifier,
+      lanes: !atStop && meters < Math.max(250, speed * 22) ? next.lanes : null,
+    }
+  }
+}
+
+// Pixels per meter. Keep a close city view and widen the view only when
+// both the vehicle speed and the distance to the next decision warrant it.
+export function followScale(mode, speed, meters) {
+  if (mode === 'walk') return 2.7
+  if (mode === 'bike') return meters < 70 ? 2.5 : 2
+  const cruise = Math.max(0.67, 2 - Math.max(0, speed - 8) * 0.065)
+  const approach = Math.max(0, Math.min(1, (meters - 45) / Math.max(140, speed * 12)))
+  return 2.35 + (cruise - 2.35) * approach
+}
+
+export class Deviation {
+  count = 0
+  check(offset, accuracy, now) {
+    if (offset < Math.max(28, accuracy * 1.35)) {
+      this.count = 0
+      return 'on'
+    }
+    if (accuracy > 40 || offset < Math.max(40, accuracy * 1.7)) {
+      this.count = 0
+      return 'uncertain'
+    }
+    if (!this.count++) this.since = now
+    return this.count >= 3 && now - this.since >= 4000 ? 'reroute' : 'off'
   }
 }

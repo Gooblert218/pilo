@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="theme-color" content="#ffffff" />
     <base href="./" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Pilo · Navigation</title>
@@ -10,6 +11,7 @@
     <link rel="apple-touch-icon" href="icon.png" />
     <link rel="stylesheet" href="vendor/maplibre-gl.css" />
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="navigation.css" />
     <script>
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {
@@ -29,6 +31,29 @@
           <strong id="turnDistance"></strong>
           <h2 id="street"></h2>
           <div id="arrivalAddress" hidden></div>
+          <div id="lastStretch" hidden></div>
+        </div>
+        <div id="lanes" role="img" hidden></div>
+      </section>
+      <div id="speed" hidden>
+        <div class="surface"><strong id="mph"></strong>mph</div>
+        <div id="limit" hidden>Speed<br />limit<strong></strong></div>
+      </div>
+      <section id="arrivalEditor" hidden aria-label="Choose arrival point">
+        <button id="aerial" class="surface" aria-pressed="false">
+          <i data-icon="layers"></i>USGS aerial
+        </button>
+        <div class="aim"><i data-icon="map-pin"></i></div>
+        <div class="surface">
+          <h2 id="arrivalTitle"></h2>
+          <p id="arrivalHint">Drag the map or tap a spot to move the pin.</p>
+          <div class="segment" id="arrivalKinds">
+            <button>Driveway</button><button>Entrance</button><button>Parking</button>
+          </div>
+          <div class="row">
+            <button id="cancelArrival">Cancel</button><button id="resetArrival">Reset</button>
+            <button id="applyArrival" class="primary">Use this spot</button>
+          </div>
         </div>
       </section>
       <aside id="planner" class="surface">
@@ -56,6 +81,9 @@
             <span id="cacheStatus" role="status"></span>
           </div>
           <div id="results" hidden></div>
+          <button id="editArrival" hidden>
+            <i data-icon="map-pinned"></i><span></span><i data-icon="chevron-right"></i>
+          </button>
           <div id="options">
             <div class="heading">
               <h1>Route options</h1>
@@ -75,6 +103,7 @@
           </div>
         </section>
         <section id="drive" hidden>
+          <div id="tripProgress"><div></div></div>
           <button id="checkReport" class="outline" hidden></button>
           <div class="row">
             <div>
@@ -88,6 +117,9 @@
             <button id="voice" class="tool" aria-label="Toggle spoken directions"></button>
             <button id="send" class="outline"><i data-icon="share-2"></i> Share</button>
             <button id="gpx" class="outline"><i data-icon="download"></i> GPX</button>
+            <button id="driveSettings" class="tool" aria-label="Navigation settings">
+              <i data-icon="settings-2"></i>
+            </button>
           </div>
         </section>
       </aside>
@@ -107,6 +139,14 @@
         </button>
       </div>
       <footer>
+        <a
+          id="aerialCredit"
+          hidden
+          href="https://www.usgs.gov/programs/national-geospatial-program"
+          target="_blank"
+          rel="noopener"
+          >USDA · USGS National Geospatial Program ·
+        </a>
         <span id="onlineCredit"
           ><a href="https://docs.overturemaps.org/attribution/" target="_blank" rel="noopener"
             >© Overture Maps Foundation</a

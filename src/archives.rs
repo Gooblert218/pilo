@@ -6,6 +6,7 @@ use tokio::sync::OnceCell;
 type Archive = AsyncPmTilesReader<HttpBackend, HashMapCache>;
 static ADDRESSES: OnceCell<Archive> = OnceCell::const_new();
 static BUILDINGS: OnceCell<Archive> = OnceCell::const_new();
+static TRANSPORT: OnceCell<Archive> = OnceCell::const_new();
 const BUCKET: &str = "https://overturemaps-extras-us-west-2.s3.amazonaws.com";
 
 async fn release() -> Result<String, String> {
@@ -54,6 +55,12 @@ pub async fn addresses(tile: Tile) -> Result<Vec<u8>, String> {
 pub async fn buildings(tile: Tile) -> Result<Vec<u8>, String> {
     let reader = BUILDINGS
         .get_or_try_init(|| archive("PILO_BUILDINGS", "buildings"))
+        .await?;
+    read(reader, tile).await
+}
+pub async fn transport(tile: Tile) -> Result<Vec<u8>, String> {
+    let reader = TRANSPORT
+        .get_or_try_init(|| archive("PILO_TRANSPORT", "transportation"))
         .await?;
     read(reader, tile).await
 }

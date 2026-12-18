@@ -34,6 +34,11 @@ struct TripView: View {
     @State private var selected = 0
     @State private var editing: Editing?
     @State private var tappedAddress: Place?
+    @State private var arrivalPicker = false
+    @Environment(\.colorScheme) private var systemTheme
+    @AppStorage("appearance") private var appearance = "auto"
+    @AppStorage("speedAlert") private var speedAlert = false
+    private var night: Bool { appearance == "night" || (appearance == "auto" && systemTheme == .dark) }
     @State private var message = ""
     @StateObject private var progress = TripProgress()
     @StateObject private var community = Community()
@@ -54,7 +59,7 @@ struct TripView: View {
         return routes[selected]
     }
     private var inputs: [String] {
-        var keys = stops.map(\.id) + [mode.rawValue, region.id, server]
+        var keys = stops.map { $0.id + ($0.arrival?.kind ?? "") } + [mode.rawValue, region.id, server]
         if !region.online {
             keys += avoid.map(\.rawValue).sorted()
             if !progress.tracking { keys += reports.map(\.id) }
@@ -65,8 +70,14 @@ struct TripView: View {
     var body: some View {
         VStack(spacing: 0) {
             RouteMap(region: region, server: server, route: route, fix: progress.location,
-                     destination: stops.last, save: saveTrips) { tappedAddress = $0 }
-                .id(server.isEmpty ? region.id : server)
+                     destination: stops.last, save: saveTrips, night: night,
+                     followZoom: progress.zoom) { tappedAddress = $0 }
+                .id((server.isEmpty ? region.id : server) + (night ? "-night" : "-day"))
+                .overlay(alignment: .topLeading) {
+                    if mode == .car, let fix = progress.location, fix.speed >= 0, progress.eta != nil {
+                        SpeedPanel(fix: fix, server: server, save: saveTrips).padding(12)
+                    }
+                }
                 .overlay(alignment: .bottomLeading) {
                     HStack {
                         if !server.isEmpty {
@@ -88,6 +99,12 @@ struct TripView: View {
                         Button(trip.stops.map(\.name).joined(separator: " → ")) { restore(trip) }
                     }
                     Divider()
+                    Picker("Appearance", selection: $appearance) {
+                        Text("System").tag("auto")
+                        Text("Day").tag("day")
+                        Text("Night").tag("night")
+                    }
+                    Toggle("Highlight speeding", isOn: $speedAlert)
                     Toggle("Save trips automatically", isOn: $saveTrips)
                     Button("Clear saved trips", role: .destructive) { confirmClear = true }
                     Button("Pilo server") { submittedServer = server; showServer = true }
@@ -122,6 +139,12 @@ struct TripView: View {
                                 Button("Remove", systemImage: "minus.circle") { stops.remove(at: i) }
                                     .labelStyle(.iconOnly)
                             }
+                        }
+                    }
+                    if let destination = stops.last, destination.isSet, !progress.tracking,
+                       !region.online || Region.serverURL(server) != nil {
+                        Button(destination.arrival?.kind ?? "Choose arrival point", systemImage: "mappin.and.ellipse") {
+                            arrivalPicker = true
                         }
                     }
                     if stops.count < 12 && stops.allSatisfy(\.isSet) {
@@ -169,6 +192,14 @@ struct TripView: View {
                     ForEach(reports) { report in reportControls(report) }
                 }.padding()
               }.frame(maxHeight: 365)
+            }
+        }
+        .preferredColorScheme(appearance == "auto" ? nil : appearance == "night" ? .dark : .light)
+        .sheet(isPresented: $arrivalPicker) {
+            if let stop = stops.last, stop.isSet {
+                ArrivalPicker(place: stop, region: region, server: server, night: night, mode: mode) {
+                    stops[stops.count - 1] = $0
+                }
             }
         }
         .task { history = await TripLibrary.shared.list() }
@@ -295,9 +326,16 @@ struct TripView: View {
         }
     }
 
+    private var arrivalGap: Double {
+        guard let end = route?.line.last, let place = stops.last else { return 0 }
+        return CLLocation(latitude: end[1], longitude: end[0]).distance(from:
+            CLLocation(latitude: place.point[1], longitude: place.point[0]))
+    }
+
     private func follow(_ current: Route, at fix: CLLocation) {
         guard rerouting == nil,
-              let remaining = progress.update(current, fix: fix), !remaining.isEmpty else { return }
+              let remaining = progress.update(current, fix: fix, arrivalGap: arrivalGap),
+              !remaining.isEmpty else { return }
         let start = Place(location: [fix.coordinate.longitude, fix.coordinate.latitude])
         let revised = [start] + remaining.map { stops[$0] }
         // Retain the previous geometry until the new plan is available.
@@ -366,9 +404,14 @@ struct TripView: View {
                 if rerouting != nil { Text("Finding a new route…") }
                 else {
                     Text(progress.instruction).font(.headline)
+                    if mode == .car && !progress.lanes.isEmpty { LaneStrip(lanes: progress.lanes) }
                     if progress.remainingMeters <= 220, let place = stops.last {
                         Text((place.detail.hasPrefix("Estimated") ? "Estimated · " : "") + place.name)
                             .font(.subheadline)
+                        if let arrival = place.arrival { Text(arrival.kind).font(.caption.bold()) }
+                        if arrivalGap >= 20 {
+                            Text("Route ends \(Int((arrivalGap * 3.28084).rounded())) ft from pin").font(.caption)
+                        }
                     }
                     Text(message.isEmpty ? progress.distance : message).font(.subheadline)
                 }

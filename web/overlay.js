@@ -1,4 +1,4 @@
-import { project } from './projection.js'
+import { project, distance } from './projection.js'
 
 export const DRIVE_SCALE = 2
 export class MapOverlay {
@@ -28,11 +28,19 @@ export class MapOverlay {
     if (follow) {
       const [left, , w, h] = this.viewport()
       const bearing = ((this.bearing || 0) * Math.PI) / 180
-      this.followPoint(
-        point,
-        left + w * (0.5 - 0.1 * Math.sin(bearing)),
-        h * (0.5 + 0.12 * Math.cos(bearing)),
-      )
+      const east = Math.sin(bearing),
+        north = Math.cos(bearing)
+      const banner = document.querySelector('#maneuver').getBoundingClientRect()
+      const top = banner.right > left ? banner.bottom + 10 : 0
+      const x = left + w * (0.5 - 0.1 * east)
+      const y = top + (h - top) * (0.5 + 0.12 * north)
+      // Keep an approaching intersection clear of the banner and the sheet.
+      if (this.turnMeters > 0 && this.turnMeters < 180) {
+        const roomX = (east > 0 ? left + w - x - 65 : x - left - 24) / Math.abs(east)
+        const roomY = (north > 0 ? y - top - 24 : h - y - 40) / Math.abs(north)
+        this.scale = Math.min(this.scale, Math.max(0.65, Math.min(roomX, roomY) / this.turnMeters))
+      }
+      this.followPoint(point, x, y)
     } else this.movePins()
   }
   drawPins() {
@@ -88,8 +96,8 @@ export class MapOverlay {
       }
       route.arrivals.forEach((j, i) =>
         pin(
-          i === route.arrivals.length - 1 && this.addresses?.destination
-            ? this.addresses.displayDestination
+          i === route.arrivals.length - 1 && this.destination
+            ? (this.addresses?.displayDestination ?? this.destination[2])
             : route.line[j],
           this.marker(
             i === 0 ? 'origin' : i === route.arrivals.length - 1 ? 'end' : 'intermediate',
@@ -97,6 +105,10 @@ export class MapOverlay {
           ),
         ),
       )
+      if (this.destination && distance(route.line.at(-1), this.destination[2]) > 14)
+        pin(route.line.at(-1), this.marker('road-end'))
+      if (this.destination?.[3] && distance(this.destination[3].original, this.destination[2]) > 10)
+        pin(this.destination[3].original, this.marker('original'))
     }
     this.reports.forEach((report, i) => pin(report.point, this.marker('report', i)))
     if (this.position) pin(this.position, this.marker('moving'))

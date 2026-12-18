@@ -29,7 +29,13 @@ def verify(url):
     alice, bob = client(url), client(url)
     report = dict(region="atlanta", kind="Traffic", point=[-84.39,33.77])
     alice("add", 401, **report)
+    issue = dict(kind="Missing building", point=report["point"], note="Test footprint")
+    alice("correction", 401, **issue)
     alice("register", user="alice", password="temporary test 1")
+    alice("correction", **issue)
+    alice("correction", 400, **(issue | {"point": [0,0]}))
+    alice("correction", 400, **(issue | {"note": "x" * 401}))
+    assert not bob("feed",region="usa")["reports"]
     alice("add", **report)
     row = bob("feed", region="atlanta")["reports"][0]
     assert row["name"] == "Traffic" and row["point"] == report["point"]
@@ -52,6 +58,7 @@ def verify(url):
     bob("login",user="bob",password="temporary test 2")
     bob("add",**report)
     with sqlite3.connect(root/".pilo/community.sqlite") as db:
+        assert db.execute("SELECT kind, note FROM corrections").fetchall() == [(issue["kind"], issue["note"])]
         db.execute("UPDATE reports SET expires=0")
     db.close()
     assert not alice("feed",region="atlanta")["reports"]

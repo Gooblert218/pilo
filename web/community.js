@@ -77,6 +77,28 @@ export class Reports {
   }
 }
 
+export function correctionForm(container, point, success) {
+  const form = document.createElement('form')
+  form.innerHTML =
+    '<label>Issue<select name="kind"><option>Address</option><option>Missing building</option><option>Road</option></select></label>' +
+    '<label>What needs fixing?<input name="note" required minlength="3" maxlength="400" autocomplete="off" placeholder="Describe the map change"></label>' +
+    '<p role="alert"></p><button class="primary">Send for review</button>'
+  form.onsubmit = async (event) => {
+    event.preventDefault()
+    const submit = form.querySelector('button')
+    submit.disabled = true
+    try {
+      await community('correction', { point, ...Object.fromEntries(new FormData(form)) })
+      success()
+    } catch (error) {
+      form.querySelector('[role=alert]').textContent = error.message
+    } finally {
+      submit.disabled = false
+    }
+  }
+  container.append(form)
+}
+
 export function accountForm(container, success) {
   const form = document.createElement('form')
   form.innerHTML =

@@ -2,6 +2,8 @@ import { mapResource } from './travel-cache.js'
 import { AddressLayer } from './addresses.js'
 import { MapOverlay } from './overlay.js'
 import { unproject } from './projection.js'
+import { mapPalette } from './appearance.js'
+import { installPlaces, placeAt } from './places.js'
 
 const responses = new Map()
 let lastRoute
@@ -49,9 +51,13 @@ export class NationalMap extends MapOverlay {
     const container = document.createElement('div')
     container.id = 'map'
     canvas.replaceWith(container)
-    const style = await (await fetch('./streets.json')).json()
+    const [style, night] = await Promise.all(
+      ['streets', 'night'].map(async (name) => (await fetch('./' + name + '.json')).json()),
+    )
     window.maplibregl.addProtocol('pilo', mapResource)
-    return new NationalMap(container, notify, style)
+    const map = new NationalMap(container, notify, style)
+    mapPalette(map.gl, style, night)
+    return map
   }
   constructor(container, notify, style) {
     super()
@@ -75,14 +81,16 @@ export class NationalMap extends MapOverlay {
     this.gl.touchZoomRotate.disableRotation()
     this.addresses = new AddressLayer(this.gl, () => this.drawPins())
     this.gl.on('click', ({ point }) => {
-      if (!container.onclick && !this.position)
-        this.onAddress?.(this.addresses.pick(point.x, point.y))
+      if (!container.onclick && !this.position && !this.editing) {
+        const site = placeAt(this.gl, point)
+        this.onAddress?.(site.length ? site : this.addresses.pick(point.x, point.y))
+      }
     })
     this.gl.on('move', () => {
       if (this.pins) this.movePins()
     })
     this.gl.on('moveend', () => {
-      if (!this.position && localStorage.getItem('saveTrips') !== 'off') {
+      if (!this.position && !this.editing && localStorage.getItem('saveTrips') !== 'off') {
         const { lng, lat } = this.gl.getCenter()
         localStorage.setItem('view', JSON.stringify([[lng, lat], this.gl.getZoom()]))
       }
@@ -94,6 +102,7 @@ export class NationalMap extends MapOverlay {
     })
     this.gl.on('style.load', () => {
       if (this.gl.getSource('pilo-lines')) return
+      installPlaces(this.gl)
       this.addresses.install()
       this.gl.addSource('pilo-lines', { type: 'geojson', data: this.lines() })
       for (const active of [false, true]) {
@@ -112,17 +121,19 @@ export class NationalMap extends MapOverlay {
         }
       }
     })
-    this.gl.on('error', () => {
+    this.gl.on('error', (event) => {
+      if (event.sourceId === 'arrival-aerial') return
       if (this.warned) return
       this.warned = true
       notify('Some map detail is unavailable. Check your connection.')
     })
     window.addEventListener('online', () => {
       this.warned = false
+      if (this.editing) return
       this.gl.setStyle(style, { diff: false })
     })
     window.addEventListener('resize', () => {
-      if (!this.position && this.routes.length) this.fit()
+      if (!this.editing && !this.position && this.routes.length) this.fit()
     })
   }
   location() {
@@ -183,6 +194,7 @@ export class NationalMap extends MapOverlay {
     const bounds = new window.maplibregl.LngLatBounds()
     if (this.routes.length) {
       for (const route of this.routes) for (const p of route.line) bounds.extend(p)
+      if (this.destination) bounds.extend(this.destination[2])
     } else {
       this.draw()
       return

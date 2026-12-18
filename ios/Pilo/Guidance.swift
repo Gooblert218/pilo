@@ -26,6 +26,21 @@ final class Guidance {
 
     var remainingMeters: Double { max(0, (lengths.last ?? 0) - progress) }
 
+    private var upcoming: Route.Step? {
+        route.steps.first { lengths[$0.index] > progress + 5 }
+    }
+    private var stopAt: Double {
+        route.arrivals.first { lengths[$0] > progress + 12 }.map { lengths[$0] } ?? lengths.last ?? 0
+    }
+    var nextMeters: Double {
+        max(0, min(stopAt, upcoming.map { lengths[$0.index] } ?? stopAt) - progress)
+    }
+    var cueTarget: Int { Int((progress + nextMeters).rounded()) }
+    var lanes: [Route.Lane] {
+        guard let step = upcoming, lengths[step.index] < stopAt else { return [] }
+        return step.lanes ?? []
+    }
+
     var remainingSeconds: TimeInterval {
         Double(route.seconds) * remainingMeters / max(1, lengths.last ?? 0)
     }
@@ -58,7 +73,7 @@ final class Guidance {
                 at = meters
             }
         }
-        guard offset < max(40, fix.horizontalAccuracy) else { return false }
+        guard offset < max(32, fix.horizontalAccuracy * 1.35) else { return false }
         segment = match
         progress = at
         return true
@@ -66,7 +81,7 @@ final class Guidance {
 
     var nextTurn: (text: String, distance: String) {
         if remainingMeters <= 12 { return ("Arrived", "") }
-        let step = route.steps.first { lengths[$0.index] > progress + 5 }
+        let step = upcoming
         let turnDistance = step.map { lengths[$0.index] - progress } ?? remainingMeters
         let stop = route.arrivals.firstIndex { lengths[$0] > progress + 12 }
         let stopDistance = stop.map { lengths[route.arrivals[$0]] - progress } ?? remainingMeters
@@ -76,7 +91,7 @@ final class Guidance {
         if let stop, stopDistance <= turnDistance, stop < route.arrivals.count - 1 {
             return ("Reach stop \(stop)", units)
         }
-        guard let step else { return ("Reach destination", units) }
+        guard let step, turnDistance < stopDistance else { return ("Reach destination", units) }
         let onto = step.street.isEmpty ? "" : " onto " + step.street
         if step.maneuver == "roundabout" || step.maneuver == "rotary" {
             let text = step.exit.map { "Take exit \($0) at the roundabout" } ?? "Enter the roundabout"

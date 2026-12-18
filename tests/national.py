@@ -33,7 +33,10 @@ class Provider(BaseHTTPRequestHandler):
             assert path == [points[i] for i in order]
             assert query["steps"] == ["true"]
             legs = [{"steps": [{"geometry": {"coordinates": [a, b]}, "name": "Main",
-                                "maneuver": {"type": "depart"}},
+                                "maneuver": {"type": "depart"},
+                                "intersections": [{"lanes": [
+                                    {"valid": False, "indications": ["straight"]},
+                                    {"valid": True, "indications": ["right"]}]}]},
                                {"geometry": {"coordinates": [b, b]}, "maneuver": {"type": "arrive"}}]}
                     for a, b in zip(path, path[1:])]
             data = {"routes": [{"distance": 3220, "duration": 300, "legs": legs}]}
@@ -60,6 +63,7 @@ def verify(url):
     assert route["order"] == order and route["line"] == [points[i] for i in order]
     assert route["arrivals"] == [0, 1, 2, 3]
     assert [step["index"] for step in route["steps"]] == [0, 1, 2]
+    assert [lane["valid"] for lane in route["steps"][0]["lanes"]] == [False, True]
 
 
 with HTTPServer(("127.0.0.1", 0), Provider) as provider, TemporaryDirectory() as temp:

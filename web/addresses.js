@@ -41,18 +41,29 @@ const tokens = (text) =>
     Object.hasOwn(suffixes, w) ? suffixes[w] : w,
   )
 
-export function mergeResults(query, rows) {
+// The index stores one coordinate per building, independent of suite or unit.
+export function streetQuery(text) {
+  if (!/^\d+\S*\s/.test(text)) return text
+  return text.replace(
+    /(\S+\s+\S+.*?)\s*,?\s+(?:(?:apt|suite|unit|ste|apartment)\.?\s+#?\s*|#)\s*([a-z0-9-]+)(?=,|\s|$)/i,
+    '$1',
+  )
+}
+
+export function mergeResults(query, rows, near) {
   const number = query.match(/^\d+\S*(?=\s)/)?.[0]
   const seen = new Map()
   const rank = ([name, detail]) => {
-    if (!number) return 0
+    if (!number) return name.toLowerCase() === query.toLowerCase() ? 0 : 1
     if (detail.startsWith('Estimated')) return 2
     if (name.split(' ')[0] === number) return 0
     if (detail.startsWith(number + ' ')) return 1
     return 3
   }
   const results = []
-  for (const row of rows.sort((a, b) => rank(a) - rank(b))) {
+  const proximity = (row) => (near ? distance(row[2], near) : 0)
+  for (const row of rows.sort((a, b) => rank(a) - rank(b) || proximity(a) - proximity(b))) {
+    if (number && rank(row) === 3 && /^\d+\S*\s/.test(row[0])) continue
     const key = tokens(row[0]).join(' ')
     const points = seen.get(key) || []
     if (points.some((p) => distance(p, row[2]) < 80)) continue
@@ -63,7 +74,7 @@ export function mergeResults(query, rows) {
   return results
 }
 
-export async function addressSuggestions(query, current) {
+export async function addressSuggestions(query, current, near) {
   if (!/^\d+\S*\s+\S/.test(query) || query.length > 190) return []
   // Don't read every matching IndexedDB bucket for each intermediate keystroke.
   await new Promise((resolve) => setTimeout(resolve, 180))
@@ -79,14 +90,14 @@ export async function addressSuggestions(query, current) {
       )
     )
   })
-  if (!navigator.onLine || saved.length >= 5) return saved
+  if (!navigator.onLine) return saved
   if (!current()) return saved
   try {
     // Autocomplete stays on the Pilo server. Only submitted searches go upstream.
     const response = await fetch('/addresses/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query }),
+      body: JSON.stringify({ query, near: near?.map((n) => Math.round(n * 100) / 100) }),
       signal: AbortSignal.timeout(1600),
     })
     if (response.ok) return saved.concat(await response.json())

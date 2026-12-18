@@ -168,7 +168,7 @@ pub(super) fn read(tile: Tile) -> rusqlite::Result<(Option<bool>, Vec<Hit>)> {
     Ok((fresh, deduplicate(rows)))
 }
 
-pub(super) fn find(query: &str) -> rusqlite::Result<Vec<Hit>> {
+pub(super) fn find(query: &str, near: Option<super::Point>) -> rusqlite::Result<Vec<Hit>> {
     let normalized = super::query_terms(query);
     let words: Vec<_> = normalized.split_whitespace().take(16).collect();
     if words.is_empty() {
@@ -197,7 +197,7 @@ pub(super) fn find(query: &str) -> rusqlite::Result<Vec<Hit>> {
         JOIN addresses a ON a.id=terms.rowid WHERE terms MATCH ?
         AND NOT EXISTS(SELECT 1 FROM addresses b WHERE b.tile=a.tile AND b.street_key=a.street_key
         AND b.imported!=a.imported AND (CASE WHEN b.detail LIKE 'Estimated parcel%' THEN -1 ELSE b.imported END)
-        > (CASE WHEN a.detail LIKE 'Estimated parcel%' THEN -1 ELSE a.imported END)) LIMIT 80",
+        > (CASE WHEN a.detail LIKE 'Estimated parcel%' THEN -1 ELSE a.imported END)) LIMIT 250",
     )?;
     let hits = stmt
         .query_map([pattern], result)?
@@ -206,11 +206,15 @@ pub(super) fn find(query: &str) -> rusqlite::Result<Vec<Hit>> {
     if words.len() > 1 && words[0].starts_with(|c: char| c.is_ascii_digit()) {
         hits.retain(|(name, _, _)| normalize(name).split_whitespace().next() == Some(words[0]));
     }
-    hits.sort_by_cached_key(|(name, _, _)| {
+    hits.sort_by_cached_key(|(name, detail, point)| {
         let street = normalize(name);
         (
             !normalized.starts_with(&street),
             !street.starts_with(&normalized),
+            detail.starts_with("Estimated"),
+            near.map(|[x, y]| {
+                (((point[0] - x) * y.to_radians().cos()).hypot(point[1] - y) * 111195.) as u32
+            }),
             name.len(),
         )
     });

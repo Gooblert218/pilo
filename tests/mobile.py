@@ -53,7 +53,9 @@ with sync_playwright() as driver:
     expect(page.locator("#eta")).not_to_be_empty()
     for i in range(4):
         page.evaluate("coords => window.fix({coords})",{"longitude":-84.403,"latitude":33.772+i*0.0001,"accuracy":5})
-        page.wait_for_timeout(230)
+        if i < 3:
+            expect(page.locator("#street")).to_have_text("Checking your position")
+            page.wait_for_timeout(1400)
     expect(page.locator("#toast")).to_have_text("Route updated from your location.")
     page.locator("#end").tap()
     expect(start).to_be_enabled()

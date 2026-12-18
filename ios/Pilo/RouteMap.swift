@@ -8,6 +8,8 @@ struct RouteMap: UIViewRepresentable {
     let fix: CLLocation?
     let destination: Place?
     let save: Bool
+    let night: Bool
+    let followZoom: Double
     let choose: (Place) -> Void
 
     final class Coordinator: NSObject, MLNMapViewDelegate {
@@ -91,7 +93,7 @@ struct RouteMap: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeUIView(context: Context) -> MLNMapView {
-        let map = MLNMapView(frame: .zero, styleURL: region.style(server: server))
+        let map = MLNMapView(frame: .zero, styleURL: region.style(server: server, night: night))
         map.delegate = context.coordinator
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:)))
         for case let other as UITapGestureRecognizer in map.gestureRecognizers ?? [] where other.numberOfTapsRequired > 1 {
@@ -110,7 +112,7 @@ struct RouteMap: UIViewRepresentable {
         // Camera updates are independent of the route UUID. Never refit the
         // whole polyline when a new fix arrives or guidance recalculates.
         if let fix, context.coordinator.lastFix != fix.timestamp {
-            map.setCenter(fix.coordinate, zoomLevel: 17.2, animated: !changed)
+            map.setCenter(fix.coordinate, zoomLevel: followZoom, animated: !changed)
         }
         context.coordinator.lastFix = fix?.timestamp
         guard changed || context.coordinator.current != route?.id else { return }
@@ -125,9 +127,7 @@ struct RouteMap: UIViewRepresentable {
             pin.coordinate = points[index]
             if index == route.arrivals.last, let destination, destination.isSet {
                 pin.title = destination.name
-                if !destination.detail.hasPrefix("Estimated") {
-                    pin.coordinate = CLLocationCoordinate2D(latitude: destination.point[1], longitude: destination.point[0])
-                }
+                pin.coordinate = CLLocationCoordinate2D(latitude: destination.point[1], longitude: destination.point[0])
             }
             map.addAnnotation(pin)
         }

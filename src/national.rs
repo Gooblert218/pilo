@@ -159,6 +159,32 @@ fn coordinates(stops: &[Point], order: &[usize]) -> String {
         .join(";")
 }
 
+// The first intersection belongs to this maneuver. Later intersections
+// along the step may have entirely different lane restrictions.
+fn lanes(step: &Value) -> Option<Vec<Value>> {
+    let input = step["intersections"][0]["lanes"].as_array()?;
+    if !(2..=10).contains(&input.len()) {
+        return None;
+    }
+    let mut result = Vec::new();
+    for lane in input {
+        let valid = match &lane["valid"] {
+            Value::Bool(b) => *b,
+            Value::String(s) => s.parse::<bool>().ok()?,
+            _ => return None,
+        };
+        let indications = lane["indications"].as_array()?;
+        if indications.is_empty()
+            || indications.len() > 5
+            || !indications.iter().all(Value::is_string)
+        {
+            return None;
+        }
+        result.push(json!({"valid":valid,"indications":indications}));
+    }
+    result.iter().any(|l| l["valid"] == true).then_some(result)
+}
+
 // Use individual step geometry to keep maneuver indices aligned even on loops.
 fn convert(route: &Value, order: &[usize]) -> Option<Value> {
     let mut line: Vec<Point> = Vec::new();
@@ -182,7 +208,7 @@ fn convert(route: &Value, order: &[usize]) -> Option<Value> {
                 steps.push(
                     json!({"index":index,"street":step["name"].as_str().unwrap_or_default(),
                     "maneuver":step["maneuver"]["type"],"modifier":step["maneuver"]["modifier"],
-                    "exit":step["maneuver"]["exit"]}),
+                    "lanes":lanes(step), "exit":step["maneuver"]["exit"]}),
                 );
             }
         }

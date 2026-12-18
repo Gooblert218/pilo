@@ -33,6 +33,11 @@ pub enum Action {
         password: String,
     },
     Logout,
+    Correction {
+        kind: String,
+        point: [f64; 2],
+        note: String,
+    },
     Feed {
         region: String,
     },
@@ -66,6 +71,9 @@ pub fn init() -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS sessions(digest BLOB PRIMARY KEY,user TEXT,expires INTEGER);
         CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT,region TEXT,
             kind TEXT,lon REAL,lat REAL,expires INTEGER);
+        CREATE TABLE IF NOT EXISTS corrections(id INTEGER PRIMARY KEY, user TEXT NOT NULL,
+            kind TEXT NOT NULL, lon REAL, lat REAL, note TEXT NOT NULL, created INTEGER NOT NULL);
+        DELETE FROM corrections WHERE created < unixepoch()-7776000;
         DELETE FROM sessions WHERE expires <= unixepoch();
         DELETE FROM reports WHERE expires <= unixepoch();
     ",
@@ -193,6 +201,28 @@ fn handle(
             return Ok(Json(json!({"user":user,"reports":reports})).into_response());
         }
         _ if user.is_none() => return Err(LOGIN),
+        Action::Correction { kind, point, note } => {
+            let note = note.trim();
+            if !["Address", "Missing building", "Road"].contains(&kind.as_str())
+                || !crate::national::us_extent(point)
+                || !(3..=400).contains(&note.chars().count())
+                || note.chars().any(char::is_control)
+            {
+                return Err(BAD);
+            }
+            // Review privately. A correction must never become a public
+            // incident, road restriction or replacement address by itself.
+            let inserted=db.execute("INSERT INTO corrections(user,kind,lon,lat,note,created)
+                SELECT ?1,?2,?3,?4,?5,unixepoch()
+                WHERE (SELECT count(*) FROM corrections WHERE user=?1 AND created>unixepoch()-86400)<20",
+                params![user,kind,point[0],point[1],note]).map_err(|_|DB)?;
+            if inserted == 0 {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Daily correction limit reached.",
+                ));
+            }
+        }
         Action::Add {
             region,
             kind,

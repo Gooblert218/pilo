@@ -5,6 +5,19 @@ import shutil
 
 maps = Path("ios/Generated/Maps")
 maps.mkdir(parents=True, exist_ok=True)
+night = json.loads(Path("web/night.json").read_bytes())
+
+
+def write_pair(name, style):
+    for variant in ("", "-night"):
+        if variant:
+            for item in style["layers"]:
+                key = item["id"]
+                if key.startswith("road") and key[4:].isdigit():
+                    key = "highway" if key == "road5" else "local"
+                key = {"park": "parks", "address-labels": "numbers"}.get(key, key)
+                item["paint"].update(night.get(key, {}))
+        (maps / f"{name}{variant}.json").write_text(json.dumps(style, separators=(",", ":")), encoding="utf-8")
 
 
 def write_style(key):
@@ -42,8 +55,7 @@ def write_style(key):
             "line-width": ["interpolate", ["linear"], ["zoom"], 11, width / 4, 16, width * 2],
         })
 
-    output = maps / f"{key}-style.json"
-    output.write_text(json.dumps(style, separators=(",", ":")), encoding="utf-8")
+    write_pair(f"{key}-style", style)
 
 
 if __name__ == "__main__":
@@ -55,7 +67,7 @@ if __name__ == "__main__":
     labels = dict(style["layers"][index], id="address-labels", source="address-points")
     del labels["source-layer"]
     style["layers"].insert(index + 1, labels)
-    (maps / "streets.json").write_text(json.dumps(style, separators=(",", ":")), encoding="utf-8")
+    write_pair("streets", style)
     catalog = Path("data/regions.json")
     shutil.copyfile(catalog, maps / catalog.name)
     for key in json.loads(catalog.read_bytes()):

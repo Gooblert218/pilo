@@ -26,3 +26,11 @@ export function shape(points) {
   }
   return { left, right, top, bottom, points }
 }
+
+export function distances(line) {
+  const result = [0]
+  for (let i = 1; i < line.length; i++) {
+    result.push(result.at(-1) + distance(line[i], line[i - 1]))
+  }
+  return result
+}

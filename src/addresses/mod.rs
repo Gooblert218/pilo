@@ -281,6 +281,7 @@ pub async fn tile(Path((x, y)): Path<(u32, u32)>) -> Result<Json<Vec<Hit>>, Stat
 #[derive(Deserialize)]
 pub struct Suggest {
     query: String,
+    near: Option<Point>,
 }
 pub async fn credits() -> Result<String, StatusCode> {
     spawn_blocking(store::credits)
@@ -293,11 +294,16 @@ pub async fn suggest(Json(input): Json<Suggest>) -> Result<Json<Vec<Hit>>, Statu
     if !(3..=190).contains(&input.query.len()) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    spawn_blocking(move || store::find(&input.query))
-        .await
-        .map_err(|_| DOWN)?
-        .map(Json)
-        .map_err(|_| DOWN)
+    spawn_blocking(move || {
+        store::find(
+            &input.query,
+            input.near.filter(|p| crate::national::us_extent(*p)),
+        )
+    })
+    .await
+    .map_err(|_| DOWN)?
+    .map(Json)
+    .map_err(|_| DOWN)
 }
 
 // Census matches are interpolated street ranges. Only use them as a starting
@@ -356,19 +362,45 @@ fn same_street(a: &str, b: &str) -> bool {
 
 pub(super) async fn resolve(query: &str) -> Vec<Value> {
     let key = query.to_owned();
-    let local = spawn_blocking(move || store::find(&key))
+    let local = spawn_blocking(move || store::find(&key, None))
         .await
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default();
     let mut hits: Vec<_> = local.into_iter().map(|hit| json!(hit)).collect();
     if let Some(estimate) = census(query).await {
-        let mut nearby = load(Tile::at(estimate.2)).await.unwrap_or_default();
-        nearby.retain(|a| {
+        let center = Tile::at(estimate.2);
+        let matches = |a: &Hit| {
             same_street(&a.0, &estimate.0)
                 && (a.2[0] - estimate.2[0]).abs() < 0.005
                 && (a.2[1] - estimate.2[1]).abs() < 0.005
-        });
+        };
+        let mut nearby = load(center).await.unwrap_or_default();
+        nearby.retain(matches);
+        // A street-range estimate can land on the other side of a tile edge.
+        // Only look across nearby edges when the primary tile missed.
+        if nearby.is_empty() {
+            let [x, y] = estimate.2;
+            let dx = 0.001 / y.to_radians().cos();
+            let Tile(left, top) = Tile::at([x - dx, y + 0.001]);
+            let Tile(right, bottom) = Tile::at([x + dx, y - 0.001]);
+            let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                for i in left..=right.min(16383) {
+                    for j in top..=bottom {
+                        let t = Tile(i, j);
+                        if t.id() != center.id()
+                            && let Ok(rows) = load(t).await
+                        {
+                            nearby.extend(rows.into_iter().filter(matches));
+                            if !nearby.is_empty() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+        }
         nearby.sort_by(|a, b| {
             let d = |p: Point| (p[0] - estimate.2[0]).hypot(p[1] - estimate.2[1]);
             d(a.2).total_cmp(&d(b.2))

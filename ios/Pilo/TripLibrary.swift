@@ -135,6 +135,25 @@ actor TripLibrary {
         return hit
     }
 
+    func speedRoads(_ path: String, server: String, save: Bool) async -> [LimitRoad] {
+        guard let base = Region.serverURL(server) else { return [] }
+        let request = URLRequest(url: base.appendingPathComponent(path), timeoutInterval: 8)
+        let token = revision
+        let hit = cachedTile(request)
+        let saved = hit?.userInfo?["saved"] as? Date ?? .distantPast
+        var bytes = hit?.data
+        if saved.timeIntervalSinceNow < -14 * 86400,
+           let (body, response) = try? await network.data(for: request),
+           (response as? HTTPURLResponse)?.statusCode == 200 {
+            bytes = body
+            if save && token == revision && !Task.isCancelled {
+                saveTile(body, response: response, request: request)
+            }
+        }
+        guard let bytes else { return [] }
+        return (try? JSONDecoder().decode([LimitRoad].self, from: bytes)) ?? []
+    }
+
     private func saveTile(_ data: Data, response: URLResponse, request: URLRequest) {
         let cached = CachedURLResponse(response: response, data: data,
                                        userInfo: ["saved": Date()], storagePolicy: .allowed)

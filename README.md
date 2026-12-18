@@ -2,7 +2,7 @@
 
 Pilo is a mobile-first navigation app in development. Pilo uses one OpenStreetMap map across the US. It chooses the on-device Rust planner when local data covers the stops and a remote planner for wider coverage. The selected trip and nearby map tiles are saved on the device.
 
-**Use for desk or passenger testing only.** The app has no field validation, complete access and turn restrictions, verified closures or lane guidance. Keep a trusted navigation option available.
+**Use for desk or passenger testing only.** Pilo has not been field validated. Access restrictions, turn guidance, lanes and speed limits can be incomplete or wrong. Keep a trusted navigation option available.
 
 ## Run locally on Windows
 
@@ -17,11 +17,19 @@ Open [Pilo on this computer](http://127.0.0.1:4317/). The default listener is lo
 1. Pan the map, use the locate control, or reopen a route from **Saved trips**. The first view is Atlanta. House numbers appear at zoom 16 and above where available. Tap a labeled home to choose it. At street zoom the web map highlights a destination building when its footprint contains the address point.
 2. Enter a destination, choose a result and select Drive, Bike or Walk. Pilo suggests saved stops and local matches. Submitting a broader search sends it to the search service. Include a city and state, paste latitude and longitude, or choose a point on the map. Use **Navigate from my location** to get directions from GPS. For a preview from elsewhere, fill in the starting point.
 3. Add up to ten intermediate stops. Pilo keeps the endpoints fixed and optimizes the order of the intermediate stops. Pick a route and check for **Map saved offline** before leaving coverage. Press **Start navigation** to follow your current position. If you start away from your planned origin, Pilo recalculates from your location.
-4. The navigation view shows the next maneuver, arrival time and distance remaining. Drag to suspend following and tap the locate control to resume. After three consecutive accurate fixes away from the route, Pilo attempts a new plan through the remaining stops. **End trip** stops the foreground location watch. Locking the device or closing the app can interrupt tracking.
+4. The navigation view shows the next maneuver, arrival time and distance remaining. The 2D map zooms closer near turns and widens at cruising speed. Drag to suspend following and tap the locate control to resume. After at least three consecutive accurate fixes off route spanning four seconds, Pilo attempts a new plan through the remaining stops. **End trip** stops the foreground location watch. Locking the device or closing the app can interrupt tracking.
 
 On the web, the speaker uses an installed English voice. The microphone listens for one confirmed command, such as “navigate to Fox Theatre”, “zoom in”, “report traffic” or “end trip”. Browser speech recognition may send audio to a speech service.
 
 Share a link with someone who can access the same Pilo server, or export a GPX track. Links encode the region, stops, mode and route choice and recalculate on open. Anyone with the link or file can read the locations. A localhost link resolves on the recipient's own machine.
+
+### Driving and arrival
+
+On the web, open **Saved trips → Navigation settings** or tap the gear during navigation. Choose **System**, **Day** or **Night** and optionally highlight speeds above the mapped limit. Speed comes from GPS. Pilo shows a limit only when it can match the road to a fixed limit in [Overture transportation data](https://docs.overturemaps.org/schema/reference/transportation/segment/). Set `PILO_TRANSPORT=off` to disable server lookups. The web app tries to save limit data after the main route map. Lane arrows appear near a maneuver when the [OSRM route](https://project-osrm.org/docs/v5.24.0/api/) supplies lane guidance. The city pack planner has no lane data.
+
+Select a destination and tap **Choose arrival point** to mark a driveway, entrance or parking spot within 1 km. The route uses the chosen pin. Saved web trips and shared links retain both coordinates so you can restore the original. If the route ends at least 20 m from the pin, the web app shows the gap.
+
+Use **USGS aerial** in the web arrival editor to check an entrance against [aerial imagery](https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer). This optional view requests tiles for the area on screen and requires connectivity. Imagery can be dated or misaligned. Map services and data available from U.S. Geological Survey, National Geospatial Program.
 
 ## US street addresses
 
@@ -46,7 +54,7 @@ Pilo checks installed routing packs on startup, hourly and after reconnecting. I
 
 ## Online services and privacy
 
-Numbered address suggestions can send partial text to your Pilo server. The suggestion endpoint only searches its local index. Submitted numbered searches can also reach the [US Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html). Pilo uses the returned location to look for a nearby matching point. An interpolated street range alone never supplies house labels. Overture tile requests and regional GIS bounding boxes can reveal the area in view or along a route. GIS tile requests contain no typed search text. The shared server index contains locations from fetched tiles and explicit imports and persists after a phone clears its own saved data.
+Numbered address suggestions can send partial text to your Pilo server. The web app includes another stop or the map center rounded to 0.01 degrees to rank nearby matches. The suggestion endpoint only searches its local index. Submitted numbered searches can also reach the [US Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html). Pilo uses the returned location to look for a nearby matching point. An interpolated street range alone never supplies house labels. Overture tile requests and regional GIS bounding boxes can reveal the area in view or along a route. GIS tile requests contain no typed search text. The shared server index contains locations from fetched tiles and explicit imports and persists after a phone clears its own saved data.
 
 Pilo serves a local style. Its Rust server retrieves [OpenFreeMap](https://openfreemap.org/) tiles and font ranges for the areas you view or save. Tile requests can reveal the route area. Background downloads stop at conservative thresholds below the [provider limits](https://openfreemap.org/tos/). The server identifies Pilo and limits concurrent tile and font requests to four.
 
@@ -66,6 +74,8 @@ The US coordinate filters use approximate bounds for the contiguous states, Alas
 Planning is available to guests. Open **Saved trips** to register or sign in. Guest reports stay on the device. Signed-in reports share a category and location with other users of this server and map. Accounts, Argon2 password hashes, session digests and reports are stored in `.pilo/community.sqlite`. Keep that directory private.
 
 Use the yellow report button for traffic, crashes, police or road work. The web client refreshes the feed every 30 seconds when active and connected. Reports expire after 30 minutes. Select a marker to confirm or clear it. Nearby reports also appear during a trip. A map shows up to 64 active reports.
+
+Signed-in web users can select **Suggest a map correction** from the report menu. The server records the account, coordinates, category, note and time in the private `corrections` table in `.pilo/community.sqlite` for operator review. Suggestions stay out of the traffic feed and do not change the map automatically. The server removes entries older than 90 days at startup.
 
 In city packs, traffic increases estimated car travel time within 120 m. **Account for obstacles** penalizes nearby road nodes within 75 m for the chosen preview. Quieter roads uses road classes as an estimate. Different objectives may share a path. The model omits signals, hills, queues, lanes and direction-specific effects. Online reports are advisory and do not modify OSRM costs.
 
@@ -109,7 +119,7 @@ cargo build --release --locked
 python tests/community.py
 python tests/national.py
 python tests/addresses.py
-node --test tests/footprints.mjs
+node --test tests/footprints.mjs tests/navigation.mjs
 ```
 
 The API tests start temporary loopback servers with isolated databases. The national test uses local upstream fixtures. With Python Playwright, Chromium and Pilo running on port 4317, run the following.

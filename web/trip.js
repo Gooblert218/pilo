@@ -1,4 +1,4 @@
-import { distance } from './projection.js'
+import { validArrival } from './arrival.js'
 export const modes = {
   car: ['car-front', 'Drive'],
   bike: ['bike', 'Bike'],
@@ -56,7 +56,8 @@ export function sharedTrip() {
           p[0].length < 256 &&
           Array.isArray(p[2]) &&
           p[2].length === 2 &&
-          p[2].every(Number.isFinite),
+          p[2].every(Number.isFinite) &&
+          validArrival(p),
       )
     )
       return { stops, mode, choice, region }
@@ -69,14 +70,6 @@ export function routeLink(stops, mode, choice, region) {
   return (
     location.origin + '/#' + encodeURIComponent(JSON.stringify({ stops, mode, choice, region }))
   )
-}
-
-export function distances(line) {
-  const result = [0]
-  for (let i = 1; i < line.length; i++) {
-    result.push(result.at(-1) + distance(line[i], line[i - 1]))
-  }
-  return result
 }
 
 // A GPX track preserves the exact path even without a Pilo server.

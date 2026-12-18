@@ -20,6 +20,8 @@ The address directory is generated from [OpenAddresses source metadata](https://
 
 To check an installation, start Pilo on the default port and run `python tools/check_coverage.py`. This live check populates the server cache and requests one sample area per state. It reports address points, parcel estimates and the size of the supplemental building tile separately. It does not measure the proportion of homes covered.
 
+Run `python tools/check_coverage.py --local` from the project root for an offline audit of the existing server cache. It lists tiles with no address points or only estimates, including the center of each tile. Empty tiles can contain water or undeveloped land. Treat the list as a starting point for review and keep it private because it can reveal areas people have visited.
+
 ## Building outlines
 
 Pilo reads the [Overture building archive](https://docs.overturemaps.org/guides/buildings/) separately. Set `PILO_BUILDINGS` to an HTTPS building PMTiles archive to pin the release, or to `off` to disable the supplement. The server strips attributes and skips OSM geometry, building parts and underground features. It caches up to 512 stripped tiles or 16 MB in memory. Existing street tiles continue to render independently. OpenStreetMap and Overture can have different release dates, and imagery-derived outlines can be incomplete or outdated. A mapped structure need not be a home.

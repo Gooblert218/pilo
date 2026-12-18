@@ -1,11 +1,25 @@
 import Foundation
 
 struct Place: Codable, Identifiable {
+    struct Arrival: Codable {
+        let kind: String
+        let original: [Double]
+    }
+    var arrival: Arrival?
     let name: String
     let detail: String
     let point: [Double]
     var id: String { "\(name)@\(point)" }
     var isSet: Bool { point.count == 2 }
+
+    init(_ place: Place, at point: [Double], kind: String?) {
+        name = place.name
+        detail = place.detail
+        self.point = point
+        if let kind {
+            arrival = Arrival(kind: kind, original: place.arrival?.original ?? place.point)
+        }
+    }
 
     init(placeholder: String) {
         name = placeholder
@@ -24,6 +38,7 @@ struct Place: Codable, Identifiable {
         try fields.encode(name)
         try fields.encode(detail)
         try fields.encode(point)
+        if let arrival { try fields.encode(arrival) }
     }
 
     init(from decoder: Decoder) throws {
@@ -31,16 +46,22 @@ struct Place: Codable, Identifiable {
         name = try fields.decode(String.self)
         detail = try fields.decode(String.self)
         point = try fields.decode([Double].self)
+        if !fields.isAtEnd { arrival = try fields.decodeIfPresent(Arrival.self) }
     }
 }
 
 struct Route: Codable, Identifiable {
+    struct Lane: Codable {
+        let valid: Bool
+        let indications: [String]
+    }
     struct Step: Codable {
         let index: Int
         let street: String
         let modifier: String?
         let maneuver: String?
         let exit: Int?
+        let lanes: [Lane]?
     }
     let steps: [Step]
     let line: [[Double]]

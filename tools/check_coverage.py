@@ -4,8 +4,10 @@ This live diagnostic populates the server cache and may contact public tile
 and GIS providers. Counts refer to whole tiles and say nothing about the
 completeness of a state, household or street. No addresses are printed.
 """
+import argparse
 import json
 import math
+import sqlite3
 from urllib.request import urlopen
 from urllib.error import URLError
 
@@ -73,15 +75,39 @@ def sample(state, lat, lon):
     return len(details) - estimates, estimates, size
 
 
+def cached_gaps():
+    """Include all cached zoom 14 tiles, without printing street addresses."""
+    with sqlite3.connect("file:.pilo/addresses.sqlite?mode=ro", uri=True) as db:
+        for tile, count in db.execute("""
+            SELECT t.tile, count(a.id) FROM tiles t LEFT JOIN addresses a ON a.tile=t.tile
+            GROUP BY t.tile HAVING count(CASE WHEN a.detail NOT LIKE 'Estimated%' THEN 1 END)=0
+            ORDER BY t.tile
+        """):
+            x, y = divmod(tile, 16384)
+            lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + 0.5) / 16384))))
+            lon = (x + 0.5) / 16384 * 360 - 180
+            print(f"{x}/{y}  {lat:.4f}, {lon:.4f}  " + ("estimates only" if count else "empty"))
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--local", action="store_true", help="List cached tiles without site points, offline")
+    if parser.parse_args().local:
+        cached_gaps()
+        return
     print("State  Address points  Parcel estimates  Extra outline bytes")
+    gaps = []
     for line in SAMPLES.splitlines():
         state, lat, lon = line.split()
         try:
             points, estimates, size = sample(state, float(lat), float(lon))
             print(f"{state}     {points:14}  {estimates:16}  {size:19}", flush=True)
+            if not points:
+                gaps.append(state + (" (estimates only)" if estimates else " (empty)"))
         except (URLError, TimeoutError) as exc:
             print(state, "unavailable", exc, flush=True)
+            gaps.append(state + " (unavailable)")
+    print("Areas to review", ", ".join(gaps) or "none in this sample")
 
 
 if __name__ == "__main__":
