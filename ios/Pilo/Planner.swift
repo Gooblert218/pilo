@@ -88,12 +88,12 @@ actor Planner {
         return try decoder.decode(T.self, from: result)
     }
 
-    private func remote<T: Decodable>(_ body: [String: Any], server: String) async throws -> T {
+    private func remote<T: Decodable>(_ body: [String: Any], server: String, path: String = "national") async throws -> T {
         guard let base = URL(string: server), let host = base.host,
               base.scheme == "https" || (base.scheme == "http" && ["localhost", "127.0.0.1"].contains(host)) else {
             throw Failure(error: "Enter the HTTPS URL of your Pilo server.")
         }
-        var request = URLRequest(url: base.appendingPathComponent("national"))
+        var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -102,6 +102,10 @@ actor Planner {
             throw Failure(error: "Could not plan online. Check the server and selected locations.")
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func suggestions(_ query: String, server: String) async throws -> [Place] {
+        try await remote(["query": query], server: server, path: "addresses/search")
     }
 
     func search(_ query: String, in region: Region, server: String) async throws -> [Place] {

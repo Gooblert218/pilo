@@ -884,6 +884,11 @@ form [role='alert'] {
   font-size: 18px;
   overflow-wrap: anywhere;
 }
+#arrivalAddress {
+  font-size: 15px;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
 #eta {
   font-size: 24px;
   letter-spacing: -0.8px;

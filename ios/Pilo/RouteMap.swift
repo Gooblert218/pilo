@@ -6,10 +6,77 @@ struct RouteMap: UIViewRepresentable {
     let server: String
     let route: Route?
     let fix: CLLocation?
+    let destination: Place?
+    let save: Bool
+    let choose: (Place) -> Void
 
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var current: UUID?
         var lastFix: Date?
+        var parent: RouteMap
+        var visible = [String]()
+        var rows = [Place]()
+        var loading: Task<Void, Never>?
+
+        init(parent: RouteMap) { self.parent = parent }
+
+        func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            visible = []
+            updateAddresses(mapView)
+        }
+
+        func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
+            updateAddresses(mapView)
+        }
+
+        private func updateAddresses(_ map: MLNMapView) {
+            guard let source = map.style?.source(withIdentifier: "address-points") as? MLNShapeSource else { return }
+            var paths = [String]()
+            if map.zoomLevel >= 16 {
+                let bounds = map.visibleCoordinateBounds
+                func column(_ lon: Double) -> Int { Int((lon + 180) / 360 * 16384) }
+                func row(_ lat: Double) -> Int { Int((1 - asinh(tan(lat * .pi / 180)) / .pi) * 8192) }
+                let x = column(bounds.sw.longitude), y = row(bounds.ne.latitude)
+                let right = column(bounds.ne.longitude), bottom = row(bounds.sw.latitude)
+                guard x <= right, y <= bottom, right - x <= 3, bottom - y <= 3 else { return }
+                for i in x...right {
+                    for j in y...bottom { paths.append("addresses/\(i)/\(j)") }
+                }
+            }
+            guard paths != visible else { return }
+            visible = paths
+            loading?.cancel()
+            rows = []
+            source.shape = nil
+            guard !paths.isEmpty else { return }
+            loading = Task { @MainActor [weak self, weak source] in
+                guard let self, let source,
+                      let places = try? await TripLibrary.shared.addresses(paths, server: parent.server, save: parent.save),
+                      !Task.isCancelled else { return }
+                rows = places
+                if places.isEmpty { visible = []; return }
+                let points = places.map { place in
+                    let point = MLNPointFeature()
+                    point.coordinate = CLLocationCoordinate2D(latitude: place.point[1], longitude: place.point[0])
+                    point.attributes = ["housenumber": String(place.name.prefix { !$0.isWhitespace })]
+                    return point
+                }
+                source.shape = MLNShapeCollectionFeature(shapes: points)
+            }
+        }
+
+        @objc func tap(_ gesture: UITapGestureRecognizer) {
+            guard let map = gesture.view as? MLNMapView, parent.fix == nil, map.zoomLevel >= 16 else { return }
+            let p = map.convert(gesture.location(in: map), toCoordinateFrom: map)
+            let location = CLLocation(latitude: p.latitude, longitude: p.longitude)
+            var nearest: Place?
+            var best = 12.0
+            for row in rows where abs(row.point[1] - p.latitude) < 0.0002 {
+                let distance = location.distance(from: CLLocation(latitude: row.point[1], longitude: row.point[0]))
+                if distance < best { nearest = row; best = distance }
+            }
+            if let nearest { parent.choose(nearest) }
+        }
 
         func mapView(_ mapView: MLNMapView, strokeColorForShapeAnnotation annotation: MLNShape) -> UIColor {
             .systemBlue
@@ -20,16 +87,22 @@ struct RouteMap: UIViewRepresentable {
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeUIView(context: Context) -> MLNMapView {
         let map = MLNMapView(frame: .zero, styleURL: region.style(server: server))
         map.delegate = context.coordinator
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:)))
+        for case let other as UITapGestureRecognizer in map.gestureRecognizers ?? [] where other.numberOfTapsRequired > 1 {
+            tap.require(toFail: other)
+        }
+        map.addGestureRecognizer(tap)
         map.setCenter(region.center, zoomLevel: region.online ? 2.0 : 12.5, animated: false)
         return map
     }
 
     func updateUIView(_ map: MLNMapView, context: Context) {
+        context.coordinator.parent = self
         let tracking = fix != nil
         let changed = map.showsUserLocation != tracking
         if changed { map.showsUserLocation = tracking }
@@ -49,6 +122,12 @@ struct RouteMap: UIViewRepresentable {
         for index in route.arrivals where !tracking || index != 0 {
             let pin = MLNPointAnnotation()
             pin.coordinate = points[index]
+            if index == route.arrivals.last, let destination, destination.isSet {
+                pin.title = destination.name
+                if !destination.detail.hasPrefix("Estimated") {
+                    pin.coordinate = CLLocationCoordinate2D(latitude: destination.point[1], longitude: destination.point[0])
+                }
+            }
             map.addAnnotation(pin)
         }
         if !tracking {

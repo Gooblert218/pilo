@@ -88,7 +88,9 @@ export class MapOverlay {
       }
       route.arrivals.forEach((j, i) =>
         pin(
-          route.line[j],
+          i === route.arrivals.length - 1 && this.addresses?.destination
+            ? this.addresses.destination
+            : route.line[j],
           this.marker(
             i === 0 ? 'origin' : i === route.arrivals.length - 1 ? 'end' : 'intermediate',
             i,

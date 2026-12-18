@@ -1,3 +1,4 @@
+mod addresses;
 mod catalog;
 mod community;
 mod national;
@@ -46,6 +47,12 @@ async fn request(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("import-addresses") {
+        return addresses::import();
+    }
+    if let Err(error) = addresses::init() {
+        eprintln!("Optional address database unavailable: {error}");
+    }
     let regions = catalog::load()?;
     if let Err(error) = community::init() {
         eprintln!("Optional report database unavailable: {error}");
@@ -61,6 +68,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = app
         .route("/tiles/{z}/{x}/{y}", get(tiles::tile))
+        .route(
+            "/addresses/{x}/{y}",
+            get(addresses::tile).layer(tower_http::compression::CompressionLayer::new()),
+        )
+        .route("/addresses/credits", get(addresses::credits))
+        .route("/addresses/search", post(addresses::suggest))
         .route("/glyphs/{range}", get(tiles::glyphs))
         .route("/national", post(national::national))
         .route("/community", post(community::community))

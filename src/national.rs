@@ -96,14 +96,23 @@ async fn search(query: &str) -> Result<Value, Failure> {
         ));
     }
     let base = endpoint("PILO_PHOTON", "https://photon.komoot.io");
-    let result = get(CLIENT.get(format!("{base}/api/")).query(&[
+    let photon = get(CLIENT.get(format!("{base}/api/")).query(&[
         ("q", query),
         ("lang", "en"),
         ("limit", "10"),
         ("countrycode", "US"),
-    ]))
-    .await?;
-    let mut places = Vec::new();
+    ]));
+    let numbered = query.starts_with(|c: char| c.is_ascii_digit()) && query.contains(' ');
+    let (result, mut places) = if numbered {
+        tokio::join!(photon, crate::addresses::resolve(query))
+    } else {
+        (photon.await, Vec::new())
+    };
+    if result.is_err() && !places.is_empty() {
+        return Ok(json!(places));
+    }
+    let result = result?;
+    let mut alternatives = Vec::new();
     for f in result["features"].as_array().ok_or(OFFLINE)? {
         let p = &f["properties"];
         if p["countrycode"] != "US" {
@@ -129,9 +138,16 @@ async fn search(query: &str) -> Result<Value, Failure> {
         let coords = serde_json::from_value::<Point>(f["geometry"]["coordinates"].clone())
             .map_err(|_| OFFLINE)?;
         if !label.is_empty() && us_extent(coords) {
-            places.push(json!([label, detail, coords]));
+            let hit = json!([label, detail, coords]);
+            if numbered && query.split_whitespace().next() != Some(field("housenumber")) {
+                alternatives.push(hit)
+            } else {
+                places.push(hit)
+            }
         }
     }
+    places.sort_by_key(|hit| hit[1].as_str().is_some_and(|s| s.starts_with("Estimated")));
+    places.extend(alternatives);
     Ok(json!(places))
 }
 

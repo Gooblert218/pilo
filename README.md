@@ -14,7 +14,7 @@ Open [Pilo on this computer](http://127.0.0.1:4317/). The default listener is lo
 
 ## Plan and follow a trip
 
-1. Pan the map, use the locate control, or reopen a route from **Saved trips**. The first view is Atlanta. Zoom in to see flat building footprints and house numbers where mapped.
+1. Pan the map, use the locate control, or reopen a route from **Saved trips**. The first view is Atlanta. House numbers appear at zoom 16 and above where available. Tap a labeled home to choose it. At street zoom the web map highlights a destination building when its footprint contains the address point.
 2. Enter a destination, choose a result and select Drive, Bike or Walk. Pilo suggests saved stops and local matches. Submitting a broader search sends it to the search service. Include a city and state, paste latitude and longitude, or choose a point on the map. Use **Navigate from my location** to get directions from GPS. For a preview from elsewhere, fill in the starting point.
 3. Add up to ten intermediate stops. Pilo keeps the endpoints fixed and optimizes the order of the intermediate stops. Pick a route and check for **Map saved offline** before leaving coverage. Press **Start navigation** to follow your current position. If you start away from your planned origin, Pilo recalculates from your location.
 4. The navigation view shows the next maneuver, arrival time and distance remaining. Drag to suspend following and tap the locate control to resume. After three consecutive accurate fixes away from the route, Pilo attempts a new plan through the remaining stops. **End trip** stops the foreground location watch. Locking the device or closing the app can interrupt tracking.
@@ -23,9 +23,15 @@ On the web, the speaker uses an installed English voice. The microphone listens 
 
 Share a link with someone who can access the same Pilo server, or export a GPX track. Links encode the region, stops, mode and route choice and recalculate on open. Anyone with the link or file can read the locations. A localhost link resolves on the recipient's own machine.
 
+## US street addresses
+
+Enter a house number and street, then add the city, state or ZIP to narrow the results. Typing searches saved address tiles, stops, local packs and the Pilo server's address index. Submit the search to look beyond the indexed area. The result list keeps local matches. **Estimated** identifies a location interpolated along a street or derived from a parcel. A mapped point may still be some distance from the driveway, entrance or legal access road. Multiple units at one street address share a label.
+
+The server reads [Overture Maps addresses](https://docs.overturemaps.org/guides/addresses/) on demand for US areas, including Alaska and Hawaii. It retrieves individual [PMTiles](https://docs.overturemaps.org/examples/overture-tiles/) sections, indexes them in SQLite and reuses them for future searches. An empty section is possible. The server can also ingest [USDOT National Address Database](https://www.transportation.gov/gis/national-address-database) and local GIS records. See the [address data guide](data/addresses.md) for imports, attribution and refresh behavior.
+
 ## Saved trips and connectivity
 
-The web app saves stops, the selected path, arrival indices and turns in IndexedDB. Pilo fetches up to two tiles at a time in the background, prioritizing the start. It interpolates between vertices, covers a margin around the car and reuses tiles across trips. MapLibre reads these same tiles during navigation. Buildings stay visible at street zoom without 3D extrusion. Address coverage varies with OpenStreetMap contributions.
+The web app saves stops, the selected path, arrival indices and turns in IndexedDB. Pilo fetches up to two tiles at a time in the background, prioritizing the start. It interpolates between vertices, covers a margin around the car and reuses tiles across trips. Street tiles take priority, followed by address data at stops and along the route. The same address buckets serve map labels and offline search. An area can be saved even where the source has no house numbers.
 
 - **Map saved offline** means Pilo saved the planned street-level strip and common label glyphs. The overview, other zoom levels and side trips can require additional tiles. The service worker stores the app shell for subsequent offline launches on the same origin.
 - **Partial map** means some map detail is missing. A dropped connection, long trip, provider limit or storage pressure can cause this. The path and instructions are stored separately. Reopen a saved trip while connected to fill missing tiles. Pilo also retries interrupted downloads after reconnection.
@@ -37,6 +43,8 @@ Search and routing work locally in downloaded parts of **Atlanta, Decatur, Savan
 Pilo checks installed routing packs on startup, hourly and after reconnecting. It skips known slow or data-saver connections. Downloads must match the server's byte count and SHA-256 hash before replacing a cached pack. See [map sources and adding cities](data/README.md).
 
 ## Online services and privacy
+
+Numbered address suggestions can send partial text to your Pilo server. The suggestion endpoint only searches its local index. Submitted numbered searches can also reach the [US Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html). Pilo uses the returned location to look for a nearby matching point. An interpolated street range alone never supplies house labels. Retrieving address tiles from Overture can reveal the area in view or along a route. The shared server index contains locations from fetched tiles and explicit imports and persists after a phone clears its own saved data.
 
 Pilo serves a local style. Its Rust server retrieves [OpenFreeMap](https://openfreemap.org/) tiles and font ranges for the areas you view or save. Tile requests can reveal the route area. Background downloads stop at conservative thresholds below the [provider limits](https://openfreemap.org/tos/). The server identifies Pilo and limits concurrent tile and font requests to four.
 
@@ -98,6 +106,7 @@ cargo build --locked --lib --no-default-features
 cargo build --release --locked
 python tests/community.py
 python tests/national.py
+python tests/addresses.py
 ```
 
 The API tests start temporary loopback servers with isolated databases. The national test uses local upstream fixtures. With Python Playwright, Chromium and Pilo running on port 4317, run the following.

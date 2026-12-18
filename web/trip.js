@@ -32,7 +32,8 @@ export function request(body, pack) {
 }
 
 export const minutes = (r) => Math.max(1, Math.round(r.seconds / 60))
-export const miles = (r) => (r.meters / 1609.344).toFixed(1) + ' mi'
+export const miles = (r) =>
+  r.meters < 160 ? Math.round(r.meters * 3.28084) + ' ft' : (r.meters / 1609.344).toFixed(1) + ' mi'
 export const search = (query) => request({ action: 'search', query })
 
 export function sharedTrip() {

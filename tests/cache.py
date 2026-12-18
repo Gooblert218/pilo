@@ -6,6 +6,7 @@ with sync_playwright() as driver:
     page = browser.new_page(service_workers="block")
     page.route("**/tiles/**", lambda request: request.fulfill(status=200, body=b""))
     page.route("**/glyphs/**", lambda request: request.fulfill(status=200, body=b""))
+    page.route("**/addresses/**", lambda request: request.fulfill(json=[]))
     page.goto("http://127.0.0.1:4317/")
     expect(page.locator("#stops input")).to_have_count(2)
     result = page.evaluate("""async () => {

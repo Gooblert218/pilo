@@ -33,6 +33,7 @@ struct TripView: View {
     @State private var routes: [Route] = []
     @State private var selected = 0
     @State private var editing: Editing?
+    @State private var tappedAddress: Place?
     @State private var message = ""
     @StateObject private var progress = TripProgress()
     @StateObject private var community = Community()
@@ -63,11 +64,13 @@ struct TripView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RouteMap(region: region, server: server, route: route, fix: progress.location)
+            RouteMap(region: region, server: server, route: route, fix: progress.location,
+                     destination: stops.last, save: saveTrips) { tappedAddress = $0 }
                 .id(server.isEmpty ? region.id : server)
                 .overlay(alignment: .bottomLeading) {
                     HStack {
                         if !server.isEmpty {
+                            Link("© Overture", destination: URL(string: "https://docs.overturemaps.org/attribution/")!)
                             Link("OpenFreeMap", destination: URL(string: "https://openfreemap.org/")!)
                             Link("OpenMapTiles", destination: URL(string: "https://openmaptiles.org/")!)
                             Link("Fix the map", destination: URL(string: "https://www.openstreetmap.org/fixthemap")!)
@@ -111,7 +114,8 @@ struct TripView: View {
                     ForEach(stops.indices, id: \.self) { i in
                         HStack {
                             Button { editing = Editing(id: i) } label: {
-                                Label(stops[i].name, systemImage: i == 0 ? "circle.circle" : "mappin")
+                                Label(stops[i].name + (stops[i].detail.hasPrefix("Estimated") ? " (estimated)" : ""),
+                                      systemImage: i == 0 ? "circle.circle" : "mappin")
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                             if i > 0 && i < stops.count - 1 {
@@ -181,6 +185,11 @@ struct TripView: View {
             } catch {
                 if !Task.isCancelled { mapStatus = "Offline map incomplete" }
             }
+        }
+        .alert(item: $tappedAddress) { address in
+            Alert(title: Text(address.name), message: Text(address.detail),
+                  primaryButton: .default(Text("Set destination")) { stops[stops.count - 1] = address },
+                  secondaryButton: .cancel())
         }
         .confirmationDialog("Clear trips and cached maps?", isPresented: $confirmClear) {
             Button("Clear", role: .destructive) {
@@ -357,6 +366,10 @@ struct TripView: View {
                 if rerouting != nil { Text("Finding a new route…") }
                 else {
                     Text(progress.instruction).font(.headline)
+                    if progress.remainingMeters <= 220, let place = stops.last {
+                        Text((place.detail.hasPrefix("Estimated") ? "Estimated · " : "") + place.name)
+                            .font(.subheadline)
+                    }
                     Text(message.isEmpty ? progress.distance : message).font(.subheadline)
                 }
                 if let eta = progress.eta {
@@ -417,9 +430,26 @@ private struct PlacePicker: View {
                 do {
                     let remote = !submitted.isEmpty
                     var places = history.flatMap(\.stops).filter { $0.name.localizedCaseInsensitiveContains(query) }
-                    if remote || !region.online {
-                        let matches = try await Planner.shared.search(query, in: remote ? .usa : region, server: server)
-                        places = matches + places
+                    if !region.online {
+                        let bundled = try? await Planner.shared.search(query, in: region, server: server)
+                        places = (bundled ?? []) + places
+                    }
+                    if query.first?.isNumber == true && query.contains(" ") {
+                        if !remote { try await Task.sleep(for: .milliseconds(250)) }
+                        let saved = try await TripLibrary.shared.suggestions(query, server: server)
+                        places = saved + places
+                        if !remote && !server.isEmpty {
+                            let indexed = try? await Planner.shared.suggestions(query, server: server)
+                            places = (indexed ?? []) + places
+                        }
+                    }
+                    if remote {
+                        do {
+                            let online = try await Planner.shared.search(query, in: .usa, server: server)
+                            places = online + places
+                        } catch {
+                            if places.isEmpty { throw error }
+                        }
                     }
                     try Task.checkCancellation()
                     var ids = Set<String>()

@@ -7,6 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 URL = "http://127.0.0.1:4317/"
 
 def fixture_tiles(page):
+    page.route("**/addresses/**", lambda r: r.fulfill(json=[]))
     # Empty protobufs are valid blank tiles. Tests never download a real map.
     for path in ("tiles", "glyphs"):
         page.route(f"**/{path}/**", lambda r: r.fulfill(status=200, body=b"",
@@ -33,6 +34,8 @@ def check(page):
             route.abort()
 
     page.route("**/*", offline)
+    # Keep existing reports on a developer's server out of this guest session.
+    page.route("**/community", lambda r: r.fulfill(json={"user": None, "reports": []}))
     fixture_tiles(page)
     page.goto(URL)
     choose_trip(page)

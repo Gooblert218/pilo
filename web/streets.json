@@ -395,7 +395,7 @@
       "type": "symbol",
       "source": "streets",
       "source-layer": "housenumber",
-      "minzoom": 17,
+      "minzoom": 16,
       "paint": {
         "text-color": "#645f5a",
         "text-halo-color": "#ffffff",
@@ -404,8 +404,8 @@
       "layout": {
         "text-font": ["Noto Sans Regular"],
         "text-field": ["get", "housenumber"],
-        "text-size": ["interpolate", ["linear"], ["zoom"], 17, 10, 19, 13],
-        "text-padding": 2
+        "text-size": ["interpolate", ["linear"], ["zoom"], 16, 10, 18, 12, 20, 14],
+        "text-padding": 3
       }
     },
     {

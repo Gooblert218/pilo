@@ -13,7 +13,10 @@ tiles = []
 
 def mock(request):
     url = urlsplit(request.request.url)
-    if url.path.startswith(("/tiles/", "/glyphs/")):
+    if url.path.startswith("/addresses/"):
+        tiles.append(url.path)
+        request.fulfill(json=[["31 Broadway", "New York, NY 10001", end]])
+    elif url.path.startswith(("/tiles/", "/glyphs/")):
         tiles.append(url.path)
         request.fulfill(status=200, body=b"", content_type="application/x-protobuf")
     elif url.hostname != "127.0.0.1":
@@ -75,7 +78,8 @@ with sync_playwright() as driver:
     before = len(tiles)
     page.evaluate("""async keys => {
         const cache = await import(new URL('travel-cache.js',document.baseURI))
-        await Promise.all(keys.map(key=>cache.mapResource({url:'pilo://'+key})))
+        await Promise.all(keys.map(key=>key.startsWith('addresses/')
+            ?cache.addressTile(...key.split('/').slice(1)):cache.mapResource({url:'pilo://'+key})))
     }""", coverage["keys"])
     assert not {"/" + key for key in coverage["keys"]}.intersection(tiles[before:])
     # Upcoming intermediate stops take priority over later maneuvers.
@@ -90,10 +94,15 @@ with sync_playwright() as driver:
     assert [c["text"] for c in cues] == ["Reach stop 1"] * 3 + ["Turn right onto Main"]
     assert len({c["cue"] for c in cues}) == 4
     context.set_offline(True)
+    assert page.evaluate("""async () => {
+      const {addressSuggestions}=await import(new URL('addresses.js',document.baseURI))
+      return (await addressSuggestions('31 Broad',()=>true))[0][0]
+    }""") == "31 Broadway"
     page.evaluate("p => window.fix({coords:{longitude:p[0],latitude:p[1],accuracy:5}})", turn)
     expect(page.locator("#street")).to_have_text("Reach destination")
     page.evaluate("p => window.fix({coords:{longitude:p[0],latitude:p[1],accuracy:5}})", end)
     expect(page.locator("#street")).to_have_text("Arrived")
+    expect(page.locator("#arrivalAddress")).to_have_text("Destination park")
     assert page.evaluate("window.fix === null")
     page.locator("#end").tap()
     expect(page.locator("#start")).to_be_enabled()
@@ -112,6 +121,10 @@ with sync_playwright() as driver:
     page.get_by_text("Clear saved trips and map tiles").tap()
     page.get_by_text("Clear this device", exact=True).tap()
     expect(page.locator("#toast")).to_have_text("Saved trips and tiles cleared.")
+    assert not page.evaluate("""async () => {
+      const {cachedAddresses}=await import(new URL('travel-cache.js',document.baseURI))
+      return (await cachedAddresses('31 Broad')).length
+    }""")
     assert not page.evaluate("async () => (await (await import(new URL('travel-cache.js',document.baseURI))).trips()).length")
     assert not errors, errors
     browser.close()

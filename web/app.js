@@ -1,4 +1,5 @@
 import { DRIVE_SCALE } from './overlay.js'
+import { addressSuggestions, mergeResults } from './addresses.js'
 import { NationalMap, online, searchUS } from './national.js'
 import { distance } from './projection.js'
 import { Reports, community, kinds, accountForm } from './community.js'
@@ -283,6 +284,10 @@ function renderFields() {
     input.placeholder = label
     input.setAttribute('aria-label', label)
     input.value = place?.[0] ?? ''
+    if (place?.[1]?.startsWith('Estimated')) {
+      input.title = place[1]
+      input.value += ' (estimated)'
+    }
     if (i > 0 && !final) {
       const remove = document.createElement('button')
       remove.className = 'tool'
@@ -312,7 +317,8 @@ function renderFields() {
       if (e.key === 'Enter' || e.key === 'ArrowDown') {
         e.preventDefault()
         const first = $('results').querySelector('button')
-        if (e.key === 'Enter') first?.click()
+        if (e.key === 'Enter' && input.value.trim()) showResults(i, input.value, true)
+        else if (e.key === 'Enter') first?.click()
         else first?.focus()
       }
     }
@@ -340,10 +346,13 @@ async function showResults(index, text, submit = false) {
   try {
     const query = text.trim()
     let results = []
-    if (query && submit) {
-      box.textContent = 'Searching…'
-      results = await searchUS(query)
-    } else if (query) {
+    if (query) {
+      if (submit) box.textContent = 'Searching…'
+      const addresses = addressSuggestions(query, () => id === searchId)
+      const remote =
+        submit && (navigator.onLine || /^[-.0-9 ,]+$/.test(query))
+          ? searchUS(query).catch((error) => ({ error }))
+          : Promise.resolve([])
       const prior = await stopSuggestions(query).catch(() => [])
       const known = Object.keys(regions).find((k) =>
         regions[k].examples.some((name) => name.toLowerCase() === query.toLowerCase()),
@@ -360,8 +369,10 @@ async function showResults(index, text, submit = false) {
           /* The remote search button stays available. */
         }
       }
-      const unique = new Map([...results, ...prior].map((p) => [p[2].join(','), p]))
-      results = [...unique.values()]
+      const [indexed, onlineResults] = await Promise.all([addresses, remote])
+      const local = [...indexed, ...results, ...prior]
+      if (onlineResults.error && !local.length) throw onlineResults.error
+      results = mergeResults(query, [...local, ...(onlineResults.error ? [] : onlineResults)])
     }
     if (id !== searchId) return
     box.replaceChildren()
@@ -379,8 +390,14 @@ async function showResults(index, text, submit = false) {
         toast('Tap a location on the map.')
         $('map').style.cursor = 'crosshair'
         $('map').onclick = (e) => {
+          const hits = map.addresses?.pick(e.clientX, e.clientY)
           const point = map.pointAt(e.clientX, e.clientY)
           cancelReport()
+          if (hits?.length) {
+            if (hits.length === 1) setStop(index, hits[0])
+            else chooseAddress(hits, index)
+            return
+          }
           if (!inRegion('usa', point)) {
             toast('Choose a point within this map.')
             return
@@ -404,14 +421,7 @@ async function showResults(index, text, submit = false) {
       const detail = document.createElement('small')
       detail.textContent = result[1]
       button.lastChild.append(result[0], detail)
-      button.onclick = () => {
-        stops[index] = result
-        hideResults()
-        renderFields()
-        plan()
-        const empty = stops.indexOf(null)
-        if (empty >= 0) focusField(empty)
-      }
+      button.onclick = () => setStop(index, result)
       box.append(button)
     }
     if (query && !submit && (navigator.onLine || /^[-.0-9 ,]+$/.test(query))) {
@@ -425,11 +435,32 @@ async function showResults(index, text, submit = false) {
     if (id === searchId) box.textContent = error.message
   }
 }
+function setStop(index, place) {
+  stops[index] = place
+  hideResults()
+  renderFields()
+  plan()
+  const empty = stops.indexOf(null)
+  if (empty >= 0) focusField(empty)
+}
+function chooseAddress(hits, index = stops.length - 1) {
+  if (!hits?.length || navigation || dialog.open) return
+  const [name, detail] = hits[0]
+  if (hits.length === 1) {
+    modal(name, detail)
+    action('Set destination', 'map-pin', () => setStop(index, hits[0]))
+    action('Start here', 'locate', () => setStop(0, hits[0]))
+  } else {
+    modal('Choose an address', detail)
+    for (const hit of hits.slice(0, 8)) action(hit[0], 'map-pin', () => setStop(index, hit))
+  }
+}
 function focusField(i) {
   $('stops').querySelectorAll('input')[i].focus()
 }
 
 function clearRoutes() {
+  if (map.addresses) map.addresses.destination = null
   stopSaving()
   version++
   map.routes = []
@@ -510,6 +541,8 @@ async function plan(fit = true) {
 }
 
 function showRoutes(routes, remote, fit) {
+  if (map.addresses)
+    map.addresses.destination = stops.at(-1)[1].startsWith('Estimated') ? null : stops.at(-1)[2]
   $('center').setAttribute('aria-label', 'Fit route')
   remotePlan = remote
   map.routes = routes
@@ -835,6 +868,10 @@ function begin(firstFix) {
   }
   function show(point, at) {
     const { text, units, remaining, cue } = guide.directions(at)
+    const destination = destinations.at(-1)
+    $('arrivalAddress').hidden = remaining > 220
+    $('arrivalAddress').textContent =
+      (destination[1].startsWith('Estimated') ? 'Estimated · ' : '') + destination[0]
     $('street').textContent = text
     $('turnDistance').textContent = units?.replace(/^in /, '') || 'Destination'
     $('turnIcon').innerHTML = icon(
@@ -1011,6 +1048,7 @@ async function boot() {
     toast('WebGL unavailable. Showing local streets only.')
   }
   map.marker = marker
+  map.onAddress = chooseAddress
   map.onGesture = () => {
     if (navigation) navigation.follow = false
   }

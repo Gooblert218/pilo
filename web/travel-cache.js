@@ -90,9 +90,10 @@ async function prune() {
   const removed = items.filter((item) => (bytes += item.size) > MAX_BYTES)
   await transaction(['trips', 'index', 'data'], 'readwrite', (routes, index, data) => {
     for (const t of history) if (!keep.has(t.key)) routes.delete(t.key)
-    for (const { key } of removed) {
+    for (const { key, prefixes } of removed) {
       index.delete(key)
       data.delete(key)
+      for (const prefix of prefixes || []) data.delete([prefix, key])
     }
   })
 }
@@ -144,9 +145,65 @@ async function resource(key, epoch) {
   }
   return { bytes, saved, download: bytes.byteLength }
 }
+// A tile is stored in small house-number buckets. The same records support
+// both offline search and map drawing without a second copy or a DB upgrade.
+const prefixOf = (text) => text.toLowerCase().split(/\s/)[0].slice(0, 2)
+export async function cachedAddresses(query) {
+  if (!/^\d+\S*\s/.test(query)) return []
+  const prefix = prefixOf(query)
+  const range = IDBKeyRange.bound([prefix], [prefix, []])
+  return (await transaction(['data'], 'readonly', (s) => s.getAll(range))).flat()
+}
+
+async function addressResource(key, epoch) {
+  const meta = await read('index', key).catch(() => null)
+  async function cached() {
+    const rows = await Promise.all(meta.prefixes.map((p) => read('data', [p, key])))
+    if (rows.some((r) => !r)) throw Error('Address tile evicted')
+    return { rows: rows.flat(), saved: true, download: 0 }
+  }
+  if (meta && (!navigator.onLine || Date.now() - meta.used < 14 * DAY)) return cached()
+  let rows
+  try {
+    if (!navigator.onLine) throw Error('Offline')
+    const result = await fetch('/' + key, { signal: AbortSignal.timeout(14000) })
+    if (!result.ok) throw Error('No address data')
+    rows = await result.json()
+  } catch (error) {
+    if (meta) return cached()
+    throw error
+  }
+  // Charge the uncompressed size against both the trip and storage budgets.
+  const size = Math.max(128, new TextEncoder().encode(JSON.stringify(rows)).length)
+  let saved = false
+  if (epoch === generation && localStorage.getItem('saveTrips') !== 'off') {
+    const groups = new Map()
+    for (const row of rows) {
+      const p = prefixOf(row[0])
+      if (!groups.has(p)) groups.set(p, [])
+      groups.get(p).push(row)
+    }
+    try {
+      await transaction(['index', 'data'], 'readwrite', (index, data) => {
+        for (const p of meta?.prefixes || []) data.delete([p, key])
+        for (const [p, bucket] of groups) data.put(bucket, [p, key])
+        index.put({ key, size, used: Date.now(), prefixes: [...groups.keys()] }, key)
+      })
+      saved = true
+      if (++writes % 32 === 0) prune().catch(() => {})
+    } catch {
+      /* Render live addresses when storage is unavailable. */
+    }
+  }
+  return { rows, saved, download: size }
+}
+export function addressTile(x, y) {
+  return load('addresses/' + x + '/' + y).then((r) => r.rows)
+}
 function load(key) {
   if (!pending.has(key)) {
-    const job = resource(key, generation).finally(() => {
+    const fetcher = key.startsWith('addresses/') ? addressResource : resource
+    const job = fetcher(key, generation).finally(() => {
       if (pending.get(key) === job) pending.delete(key)
     })
     pending.set(key, job)
@@ -160,14 +217,20 @@ export async function mapResource({ url }) {
   return { data: (await load(key)).bytes.slice(0) }
 }
 
+export function tilePoint([lon, lat]) {
+  return [
+    ((lon + 180) / 360) * 16384,
+    (1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) * 8192,
+  ]
+}
+
 // OpenMapTiles contains all street detail at zoom 14. Subdivide long edges
 // in tile space, padding each sample for the screen around the car.
 export function corridor(line) {
   const keys = new Set(['glyphs/0-255', 'glyphs/8192-8447'])
   let prev
   for (const [lon, lat] of line) {
-    const x = ((lon + 180) / 360) * 16384
-    const y = (1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) * 8192
+    const [x, y] = tilePoint([lon, lat])
     prev ??= [x, y]
     const dx = x - prev[0],
       dy = y - prev[1]
@@ -226,7 +289,19 @@ export async function saveTrip(stops, mode, route, local, started, update) {
       assets: [],
       complete: false,
     }
-    const { keys, limited } = corridor(route.line)
+    const corridorMap = corridor(route.line)
+    const keys = corridorMap.keys
+    // Roads and guidance take priority on long routes. Fetch addresses at
+    // both endpoints before the rest of the strip.
+    const addresses = new Set()
+    for (const stop of stops) {
+      const [x, y] = tilePoint(stop[2]).map(Math.floor)
+      addresses.add('addresses/' + x + '/' + y)
+    }
+    for (const path of keys)
+      if (path.startsWith('tiles/14/')) addresses.add(path.replace('tiles/14/', 'addresses/'))
+    const limited = corridorMap.limited || addresses.size + keys.length > MAX_TILES
+    keys.push(...[...addresses].slice(0, MAX_TILES - keys.length))
     record.assets = keys
     record.complete =
       !!old?.complete &&

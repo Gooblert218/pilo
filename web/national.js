@@ -1,4 +1,5 @@
 import { mapResource } from './travel-cache.js'
+import { AddressLayer } from './addresses.js'
 import { MapOverlay } from './overlay.js'
 import { unproject } from './projection.js'
 
@@ -25,7 +26,7 @@ export async function online(body) {
   return result
 }
 
-export function searchUS(query) {
+export async function searchUS(query) {
   const coords = query.match(/^\s*(-?\d+(?:\.\d+)?)[, ]+(-?\d+(?:\.\d+)?)\s*$/)
   if (coords) return [[query, 'Coordinates', [Number(coords[2]), Number(coords[1])]]]
   return online({ action: 'search', query })
@@ -69,6 +70,11 @@ export class NationalMap extends MapOverlay {
       attributionControl: false,
     })
     this.gl.touchZoomRotate.disableRotation()
+    this.addresses = new AddressLayer(this.gl)
+    this.gl.on('click', ({ point }) => {
+      if (!container.onclick && !this.position)
+        this.onAddress?.(this.addresses.pick(point.x, point.y))
+    })
     this.gl.on('move', () => {
       if (this.pins) this.movePins()
     })
@@ -85,6 +91,7 @@ export class NationalMap extends MapOverlay {
     })
     this.gl.on('style.load', () => {
       if (this.gl.getSource('pilo-lines')) return
+      this.addresses.install()
       this.gl.addSource('pilo-lines', { type: 'geojson', data: this.lines() })
       for (const active of [false, true]) {
         for (const [layer, width, color] of [
@@ -123,7 +130,7 @@ export class NationalMap extends MapOverlay {
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
         if (this.routes.length || this.position) return
-        this.gl.easeTo({ center: [coords.longitude, coords.latitude], zoom: 16, duration: 400 })
+        this.gl.easeTo({ center: [coords.longitude, coords.latitude], zoom: 17, duration: 400 })
       },
       () => this.notify('Location unavailable. Check your browser permission.'),
       { timeout: 12000 },
@@ -180,7 +187,7 @@ export class NationalMap extends MapOverlay {
     const pad = Math.min(54, width * 0.1)
     this.gl.fitBounds(bounds, {
       duration: 0,
-      maxZoom: 16,
+      maxZoom: 18,
       padding: {
         top: Math.min(100, h * 0.25),
         left: left + pad,

@@ -47,7 +47,15 @@ def write_style(key):
 
 
 if __name__ == "__main__":
-    shutil.copyfile("web/streets.json", maps / "streets.json")
+    style = json.loads(Path("web/streets.json").read_bytes())
+    style["sources"]["address-points"] = {
+        "type": "geojson", "data": {"type": "FeatureCollection", "features": []},
+    }
+    index = next(i for i, layer in enumerate(style["layers"]) if layer["id"] == "numbers")
+    labels = dict(style["layers"][index], id="address-labels", source="address-points")
+    del labels["source-layer"]
+    style["layers"].insert(index + 1, labels)
+    (maps / "streets.json").write_text(json.dumps(style, separators=(",", ":")), encoding="utf-8")
     catalog = Path("data/regions.json")
     shutil.copyfile(catalog, maps / catalog.name)
     for key in json.loads(catalog.read_bytes()):
