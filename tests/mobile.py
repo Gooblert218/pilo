@@ -1,5 +1,6 @@
 """Check offline cold launches, touch interaction, and mocked foreground GPS."""
 from playwright.sync_api import sync_playwright, expect
+from browser import choose_trip
 
 with sync_playwright() as driver:
     browser = driver.chromium.launch()
@@ -12,6 +13,7 @@ with sync_playwright() as driver:
     page.on("pageerror",lambda e: errors.append(str(e)))
     page.goto("http://127.0.0.1:4317")
     start = page.locator("#start")
+    choose_trip(page)
     expect(start).to_be_enabled(timeout=20000)
     page.evaluate("navigator.serviceWorker.ready.then(()=>true)")
     page.wait_for_function("navigator.serviceWorker.controller!==null")
@@ -39,25 +41,36 @@ with sync_playwright() as driver:
         navigator.geolocation.watchPosition = callback => { window.fix = callback; return 7 }
         navigator.geolocation.clearWatch = () => { window.fix = null }
     }""")
-    page.locator("#gps").tap()
+    start.tap()
     page.get_by_text("Use my location",exact=True).tap()
     expect(page.locator("#end")).to_be_visible()
     expect(page.locator(".moving")).to_be_visible()
+    page.wait_for_timeout(500)
+    car=page.locator(".moving").bounding_box()
+    assert 125<car["x"]<235 and 120<car["y"]<510
+    expect(page.locator("#maneuver")).to_be_visible()
+    expect(page.locator("#eta")).not_to_be_empty()
     for i in range(4):
         page.evaluate("coords => window.fix({coords})",{"longitude":-84.403,"latitude":33.772+i*0.0001,"accuracy":5})
         page.wait_for_timeout(230)
     expect(page.locator("#toast")).to_have_text("Route updated from your location.")
     page.locator("#end").tap()
     expect(start).to_be_enabled()
-    for name in ["Decatur","Savannah","Atlanta"]:
+    for name,state,origin,dest in [
+        ("Washington","DC","Union Station","Lincoln Memorial"),
+        ("Honolulu","HI","Honolulu Zoo","Ala Moana Center"),
+        ("Decatur","GA","Oakhurst Park","Agnes Scott College"),
+        ("Savannah","GA","Forsyth Park","Ellis Square"),
+        ("Atlanta","GA","Georgia Aquarium","Piedmont Park")]:
         page.locator("#region").tap()
         page.locator("#dialogBody button").filter(has_text=name).first.tap()
-        expect(page.locator("#city")).to_have_text(name+", GA",timeout=15000)
+        expect(page.locator("#city")).to_have_text(name+", "+state,timeout=15000)
+        choose_trip(page,origin,dest)
         expect(start).to_be_enabled(timeout=20000)
         print(name, page.locator("#routes").inner_text().splitlines()[:3],flush=True)
     context.set_offline(True)
     page.reload()
-    expect(start).to_be_enabled(timeout=15000)
+    expect(page.locator("#stops input").first).to_be_visible(timeout=15000)
     page.locator("#new").tap()
     page.get_by_label("Starting point").fill("225 Baker St")
     page.locator("#results button").first.tap()
@@ -67,6 +80,7 @@ with sync_playwright() as driver:
     page.locator("#region").tap()
     page.locator("#dialogBody button").filter(has_text="Decatur").first.tap()
     expect(page.locator("#city")).to_have_text("Decatur, GA")
+    choose_trip(page,"Oakhurst Park","Agnes Scott College")
     expect(start).to_be_enabled(timeout=15000)
     assert not errors,errors
     browser.close()

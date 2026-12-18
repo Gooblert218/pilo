@@ -1,4 +1,4 @@
-"""Compile a small offline region from a Geofabrik Georgia extract."""
+"""Compile a city-sized offline region from an OpenStreetMap extract."""
 import argparse
 import json
 from collections import defaultdict
@@ -85,7 +85,7 @@ def turns(source, road_ids, node_ids):
     return result
 
 
-def build(source, bounds, city="Atlanta"):
+def build(source, bounds, city="Atlanta", state="GA"):
     west, south, east, north = bounds
     coords, ids, places = {}, {}, {}
     points, roads, road_ids = [], [], {}
@@ -100,7 +100,7 @@ def build(source, bounds, city="Atlanta"):
             name = ""
         if name or address:
             key = name or address
-            subtitle = address if name and address else f"{city}, GA"
+            subtitle = address if name and address else f"{city}, {state}"
             places.setdefault((key, subtitle), [key, subtitle, point])
 
     def node_id(ref):
@@ -148,10 +148,36 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pbf")
     parser.add_argument("--city", default="Atlanta")
+    parser.add_argument("--state", default="GA")
     parser.add_argument("--bounds", type=float, nargs=4, default=ATLANTA)
-    parser.add_argument("--out", type=Path, default=Path("data/atlanta.json"))
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--out", type=Path)
+    target.add_argument("--register", metavar="ID", help="Add a new pack to the Pilo catalog")
     args = parser.parse_args()
-    result = build(args.pbf, args.bounds, args.city)
+    if args.register is not None:
+        key = args.register
+        catalog = Path("data/regions.json")
+        entries = json.loads(catalog.read_text(encoding="utf-8"))
+        if not re.fullmatch("[a-z0-9-]+", key) or key in {"usa", "regions"}:
+            parser.error("Use lowercase letters, digits or hyphens for a new region ID.")
+        args.out = catalog.with_name(key + ".json")
+        if key in entries or args.out.exists():
+            parser.error("Region already exists. Use --out to explicitly rebuild a pack.")
+        entries[key] = dict(name=args.city, state=args.state, bounds=args.bounds, examples=[])
+    if args.out is None:
+        if args.bounds != ATLANTA or args.city != "Atlanta" or args.state != "GA":
+            parser.error("Specify --out or --register for a different map.")
+        args.out = Path("data/atlanta.json")
+    west, south, east, north = args.bounds
+    if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
+        parser.error("Expected valid west, south, east and north coordinates.")
+    result = build(args.pbf, args.bounds, args.city, args.state)
+    if not result["roads"]:
+        parser.error("No roads in these bounds.")
     for name, values in result.items():
         print(name, len(values))
     args.out.write_text(json.dumps(result, separators=(",", ":")), encoding="utf-8")
+    if args.register:
+        temp = catalog.with_suffix(".tmp")
+        temp.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+        temp.replace(catalog)

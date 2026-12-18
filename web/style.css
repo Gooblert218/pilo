@@ -264,6 +264,17 @@ header {
 #swap:hover {
   color: var(--blue);
 }
+.stopActions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+#maps {
+  font-size: 14px;
+  color: var(--blue);
+  gap: 7px;
+  height: 40px;
+}
 #add {
   font-size: 14px;
   color: var(--blue);
@@ -820,5 +831,118 @@ form [role='alert'] {
   }
   #planner {
     max-height: 60%;
+  }
+}
+
+#maneuver {
+  position: absolute;
+  top: calc(var(--gap) + env(safe-area-inset-top));
+  left: var(--gap);
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  max-width: min(460px, calc(100% - 2 * var(--gap)));
+  background: #164bc7;
+  color: white;
+  border-radius: 19px;
+  padding: 16px 22px;
+  box-shadow: 0 6px 20px #14243b26;
+  pointer-events: none;
+}
+#turnIcon svg {
+  width: 39px;
+  height: 39px;
+}
+#turnDistance {
+  font-size: 25px;
+  letter-spacing: -0.8px;
+}
+#street {
+  margin: 1px 0 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+#eta {
+  font-size: 24px;
+  letter-spacing: -0.8px;
+}
+#remaining {
+  color: var(--muted);
+  margin-top: 2px;
+  font-weight: 600;
+}
+#end {
+  background: #feebea;
+  color: #bf281e;
+  padding: 14px 18px;
+  border-radius: 14px;
+}
+#drive .row {
+  margin: 0;
+}
+#drive #mic {
+  margin: 0;
+}
+#drive .row + .row {
+  margin-top: 12px;
+}
+#checkReport {
+  margin-bottom: 12px;
+  width: 100%;
+  background: #fff4d4;
+}
+#voice {
+  height: 44px;
+  width: 44px;
+  background: var(--wash);
+}
+#voice[aria-pressed='true'] {
+  color: var(--blue);
+  background: #edf3ff;
+}
+.driving #new,
+.driving #region,
+.driving #planner header,
+.driving #grip {
+  display: none;
+}
+.driving #planner {
+  bottom: var(--gap);
+  top: auto;
+  padding-top: 18px;
+}
+.pin.moving {
+  padding: 11px;
+  box-shadow: 0 0 0 9px #185bf226;
+  z-index: 1;
+}
+.pin.moving svg {
+  height: 25px;
+  width: 25px;
+}
+#map.maplibregl-map {
+  position: absolute;
+  inset: 0;
+}
+#map .maplibregl-canvas {
+  outline: 0;
+}
+#map .maplibregl-control-container {
+  display: none;
+}
+#dialogBody .choice {
+  min-height: 44px;
+  font-size: 14px;
+}
+@media (max-width: 700px) {
+  .driving #planner {
+    bottom: 0;
+  }
+  #maneuver {
+    right: var(--gap);
+    padding: 12px 16px;
+  }
+  #routes {
+    grid-template-columns: repeat(var(--count, 3), minmax(0, 1fr));
   }
 }

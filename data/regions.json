@@ -1,0 +1,7 @@
+{
+  "atlanta":{"name":"Atlanta","state":"GA","bounds":[-84.46,33.697,-84.313,33.843],"examples":["Georgia Aquarium","Piedmont Park","Fox Theatre","Atlanta Botanical Garden","Ponce City Market"]},
+  "decatur":{"name":"Decatur","state":"GA","bounds":[-84.331,33.724,-84.24,33.821],"examples":["Oakhurst Park","Agnes Scott College","East Lake Park","Winnona Park Elementary School"]},
+  "savannah":{"name":"Savannah","state":"GA","bounds":[-81.147,32.024,-81.052,32.101],"examples":["Forsyth Park","Ellis Square","Daffin Park","Wright Square"]},
+  "washington":{"name":"Washington","state":"DC","bounds":[-77.062,38.876,-76.984,38.926],"examples":["Union Station","Lincoln Memorial","Washington Monument","United States Capitol"]},
+  "honolulu":{"name":"Honolulu","state":"HI","bounds":[-157.889,21.248,-157.797,21.34],"examples":["Ala Moana Center","Honolulu Zoo","Ala Moana Beach Park"]}
+}

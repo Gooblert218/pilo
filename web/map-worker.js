@@ -1,4 +1,4 @@
-import { project, shape } from './projection.js'
+import { project, shape, setOrigin } from './projection.js'
 
 const districts = [
   ['MIDTOWN', -84.383, 33.782],
@@ -185,6 +185,7 @@ function labels(c, roads, screen, innerWidth, innerHeight) {
 self.onmessage = async ({ data }) => {
   try {
     if (data.pack) {
+      setOrigin(data.home)
       const font = new FontFace('DM', 'url(/dm-sans.woff2)', { weight: '100 1000' })
       self.fonts.add(font)
       await font.load()

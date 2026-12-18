@@ -5,6 +5,13 @@ struct Place: Decodable, Identifiable {
     let detail: String
     let point: [Double]
     var id: String { "\(name)@\(point)" }
+    var isSet: Bool { point.count == 2 }
+
+    init(placeholder: String) {
+        name = placeholder
+        detail = ""
+        point = []
+    }
 
     init(location: [Double]) {
         name = "My location"
@@ -24,6 +31,9 @@ struct Route: Decodable, Identifiable {
     struct Step: Decodable {
         let index: Int
         let street: String
+        let modifier: String?
+        let maneuver: String?
+        let exit: Int?
     }
     let steps: [Step]
     let line: [[Double]]
@@ -49,15 +59,15 @@ private struct Failure: Decodable, LocalizedError {
 
 actor Planner {
     static let shared = Planner()
-    private var loaded = false
+    private var loaded: String?
 
-    private func call<T: Decodable>(_ body: [String: Any]) throws -> T {
-        if !loaded {
-            guard let file = Bundle.main.path(forResource: "atlanta", ofType: "json"),
+    private func call<T: Decodable>(_ body: [String: Any], in region: Region) throws -> T {
+        if loaded != region.id {
+            guard let file = Bundle.main.path(forResource: region.id, ofType: "json", inDirectory: "Maps"),
                   file.withCString({ pilo_load($0) }) else {
-                throw Failure(error: "Atlanta map unavailable")
+                throw Failure(error: "Map unavailable")
             }
-            loaded = true
+            loaded = region.id
         }
         let bytes = try JSONSerialization.data(withJSONObject: body)
         let json = String(decoding: bytes, as: UTF8.self)
@@ -71,17 +81,48 @@ actor Planner {
         return try decoder.decode(T.self, from: result)
     }
 
-    func search(_ query: String) throws -> [Place] {
-        try call(["action": "search", "query": query])
+    private func remote<T: Decodable>(_ body: [String: Any], server: String) async throws -> T {
+        guard let base = URL(string: server), let host = base.host,
+              base.scheme == "https" || (base.scheme == "http" && ["localhost", "127.0.0.1"].contains(host)) else {
+            throw Failure(error: "Enter the HTTPS URL of your Pilo server.")
+        }
+        var request = URLRequest(url: base.appendingPathComponent("national"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw Failure(error: "Could not plan online. Check the server and selected locations.")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
     }
 
-    func routes(_ stops: [Place], mode: Travel, avoid: Set<Priority>, reports: [RoadReport]) throws -> [Route] {
-        try Priority.allCases.map { priority in
+    func search(_ query: String, in region: Region, server: String) async throws -> [Place] {
+        let body = ["action": "search", "query": query]
+        if query.isEmpty { return [] }
+        if region.online { return try await remote(body, server: server) }
+        return try call(body, in: region)
+    }
+
+    func routes(_ stops: [Place], mode: Travel, avoid: Set<Priority>, reports: [RoadReport],
+                region: Region, server: String) async throws -> [Route] {
+        if region.online {
+            let result: [Route] = try await remote(["action": "route", "mode": mode.rawValue,
+                                                    "stops": stops.map(\.point)], server: server)
+            guard !result.isEmpty, result.count <= 3, result.allSatisfy({ route in
+                route.order.sorted() == Array(stops.indices) && route.line.count >= 2 &&
+                route.line.allSatisfy { $0.count == 2 } &&
+                route.arrivals.count == stops.count && route.arrivals.allSatisfy { route.line.indices.contains($0) } &&
+                route.steps.allSatisfy { route.line.indices.contains($0.index) }
+            }) else { throw Failure(error: "Invalid route response") }
+            return result
+        }
+        return try Priority.allCases.map { priority in
             try Task.checkCancellation()
             return try call(["action": "route", "mode": mode.rawValue,
                              "traffic": reports.filter { $0.kind == "Traffic" }.map(\.point),
                              "obstacles": avoid.contains(priority) ? reports.map(\.point) : [],
-                             "priority": priority.rawValue, "stops": stops.map(\.point)])
+                             "priority": priority.rawValue, "stops": stops.map(\.point)], in: region)
         }
     }
 }

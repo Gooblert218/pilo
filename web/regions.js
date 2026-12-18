@@ -1,36 +1,32 @@
-export const regions = {
-  atlanta: {
-    name: 'Atlanta',
-    bounds: [-84.46, 33.697, -84.313, 33.843],
-    examples: [
-      'Georgia Aquarium',
-      'Piedmont Park',
-      'Fox Theatre',
-      'Atlanta Botanical Garden',
-      'Ponce City Market',
-    ],
-  },
-  decatur: {
-    name: 'Decatur',
-    bounds: [-84.331, 33.724, -84.24, 33.821],
-    examples: [
-      'Oakhurst Park',
-      'Agnes Scott College',
-      'East Lake Park',
-      'Winnona Park Elementary School',
-    ],
-  },
-  savannah: {
-    name: 'Savannah',
-    bounds: [-81.147, 32.024, -81.052, 32.101],
-    examples: ['Forsyth Park', 'Ellis Square', 'Daffin Park', 'Wright Square'],
-  },
-}
+export const regions = JSON.parse(localStorage.getItem('catalog') || '{}')
 export const region = localStorage.getItem('region') || 'atlanta'
+export async function loadCatalog() {
+  try {
+    const response = await fetch('/versions', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(3500),
+    })
+    if (!response.ok) throw Error()
+    const catalog = await response.json()
+    for (const [key, value] of Object.entries(catalog)) {
+      if (value.info) regions[key] = { ...value.info, size: value.size }
+    }
+    localStorage.setItem('catalog', JSON.stringify(regions))
+  } catch {
+    if (!Object.keys(regions).length) throw Error('Connect to Pilo for the first map download.')
+  }
+}
 export function inRegion(key, [x, y]) {
+  if (key === 'usa')
+    return (
+      (x >= -125.5 && x <= -66 && y >= 24 && y <= 49.6) ||
+      ((x <= -129 || x >= 170) && Math.abs(x) <= 180 && y >= 50 && y <= 72) ||
+      (x >= -161 && x <= -154 && y >= 18 && y <= 23)
+    )
   const [west, south, east, north] = regions[key].bounds
   return x >= west && x <= east && y >= south && y <= north
 }
+
 export function center(key) {
   const [a, b, c, d] = regions[key].bounds
   return [(a + c) / 2, (b + d) / 2]
@@ -71,7 +67,7 @@ export async function updatePacks() {
   let updated = false
   for (const key of Object.keys(regions)) {
     const previous = await saved(key)
-    if (previous && previous !== versions[key].hash) {
+    if (previous && versions[key] && previous !== versions[key].hash) {
       await download(key, versions[key])
       updated = true
     }
@@ -79,7 +75,10 @@ export async function updatePacks() {
   return updated
 }
 export async function changeRegion(key) {
-  await openPack(key)
+  if (key !== 'usa') {
+    await openPack(key)
+    localStorage.removeItem('usOnline')
+  }
   localStorage.setItem('region', key)
   history.replaceState(null, '', location.pathname)
   location.reload()

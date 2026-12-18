@@ -10,6 +10,14 @@ use serde_json::{Value, json};
 
 pub type Point = [f64; 2];
 
+/// Minimum-time intermediate order for a bounded, directed duration matrix.
+pub fn stop_order(cost: &[Vec<u64>]) -> Option<Vec<usize>> {
+    if !(2..=12).contains(&cost.len()) || cost.iter().any(|row| row.len() != cost.len()) {
+        return None;
+    }
+    tour::order(cost)
+}
+
 #[derive(Deserialize)]
 struct Region {
     points: Vec<Point>,

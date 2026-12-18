@@ -56,8 +56,8 @@ export class Reports {
       /* Cached reports expire as usual while disconnected. */
     }
   }
-  async add(name, point, demo) {
-    if (this.user && !demo) {
+  async add(name, point) {
+    if (this.user) {
       await community('add', { region: this.region, kind: name, point })
       await this.refresh()
     } else {

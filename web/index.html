@@ -7,6 +7,7 @@
     <link rel="icon" href="/icon.png" />
     <link rel="manifest" href="/app.webmanifest" />
     <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="stylesheet" href="vendor/maplibre-gl.css" />
     <link rel="stylesheet" href="style.css" />
     <script type="module" src="app.js"></script>
   </head>
@@ -14,6 +15,13 @@
     <main>
       <canvas id="map" aria-label="Street map of Atlanta. Drag to pan and scroll to zoom."></canvas>
       <div id="pins"></div>
+      <section id="maneuver" hidden>
+        <span id="turnIcon"></span>
+        <div>
+          <strong id="turnDistance"></strong>
+          <h2 id="street"></h2>
+        </div>
+      </section>
       <aside id="planner" class="surface">
         <button id="grip" aria-label="Collapse planner" aria-expanded="true"><span></span></button>
         <header>
@@ -34,7 +42,10 @@
               <i data-icon="arrow-up-down"></i>
             </button>
           </div>
-          <button id="add"><i data-icon="circle-plus"></i>Add stop</button>
+          <div class="stopActions">
+            <button id="add"><i data-icon="circle-plus"></i>Add stop</button>
+            <button id="maps"><i data-icon="map"></i><span>US map</span></button>
+          </div>
           <div id="results" hidden></div>
           <div id="options">
             <div class="heading">
@@ -51,11 +62,24 @@
           </div>
           <div id="status" role="status">Opening Atlanta map…</div>
           <div class="launch">
-            <button class="primary" id="start" disabled>Preview routes</button>
-            <button id="gps" class="outline" disabled><i data-icon="locate"></i>GPS</button>
+            <button class="primary" id="start" disabled>Start navigation</button>
           </div>
         </section>
-        <section id="drive" hidden></section>
+        <section id="drive" hidden>
+          <button id="checkReport" class="outline" hidden></button>
+          <div class="row">
+            <div>
+              <strong id="eta"></strong>
+              <div id="remaining"></div>
+            </div>
+            <button id="end">End trip</button>
+          </div>
+          <div class="row">
+            <button id="voice" class="tool" aria-label="Toggle spoken directions"></button>
+            <button id="send" class="outline"><i data-icon="share-2"></i> Share</button>
+            <button id="gpx" class="outline"><i data-icon="download"></i> GPX</button>
+          </div>
+        </section>
       </aside>
       <button id="region" class="surface">
         <span class="dot"></span><span id="city">Atlanta, GA</span><i data-icon="chevron-down"></i>
@@ -73,6 +97,14 @@
         </button>
       </div>
       <footer>
+        <span id="onlineCredit" hidden
+          ><a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> ·
+          <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> ·
+          <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener"
+            >Fix the map</a
+          >
+          ·
+        </span>
         <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener"
           >© OpenStreetMap contributors</a
         >

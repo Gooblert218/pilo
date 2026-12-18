@@ -1,9 +1,13 @@
+import { DRIVE_SCALE } from './overlay.js'
+import { NationalMap, online, searchUS } from './national.js'
+import { distance } from './projection.js'
 import { Reports, community, kinds, accountForm } from './community.js'
-import { Guidance, distance } from './guidance.js'
+import { Guidance } from './guidance.js'
 import {
   regions,
   region,
   openPack,
+  loadCatalog,
   inRegion,
   updatePacks,
   goodConnection,
@@ -29,18 +33,18 @@ const icon = (id) => '<svg aria-hidden="true"><use href="icons.svg#' + id + '"/>
 const dialog = document.querySelector('dialog')
 document.querySelectorAll('[data-icon]').forEach((el) => (el.outerHTML = icon(el.dataset.icon)))
 const trip = sharedTrip()
-const activeRegion =
-  typeof trip?.region === 'string' && Object.hasOwn(regions, trip.region) ? trip.region : region
+let activeRegion = region
+let nationwide = false
 let reports,
   map,
   suggestions,
-  stops = trip?.stops ?? [],
+  stops = [null, null],
   mode = trip?.mode ?? 'car',
   choice = trip?.choice ?? 0
 let version = 0,
   searchId = 0,
   toastTimer,
-  simulation
+  navigation
 const avoid = [false, false, false]
 
 function toast(message) {
@@ -68,18 +72,35 @@ function action(label, symbol, handler) {
   $('dialogBody').append(button)
 }
 $('close').onclick = () => dialog.close()
+function enableUS(link = false) {
+  modal(
+    'United States · Online',
+    'OpenFreeMap serves the map. Photon receives submitted searches. FOSSGIS OSRM receives stops and GPS coordinates when planning or rerouting, and may log them. A connection is required for new routes. Choose a downloaded map for private, offline planning.',
+  )
+  action('Use US map', 'map', () => {
+    localStorage.setItem('usOnline', 'yes')
+    if (link) location.reload()
+    else changeRegion('usa')
+  })
+}
 function settings() {
   modal(
-    'Offline maps',
-    'Only the selected Georgia area downloads. GPS and directions are experimental. Do not rely on them for driving.',
+    'Maps & account',
+    'Choose the US map for online trips across state lines, or download a local area to plan offline.',
+  )
+  action(nationwide ? 'United States · Current' : 'United States · Online', 'map', () =>
+    nationwide ? map.fit() : enableUS(),
   )
   for (const [key, info] of Object.entries(regions)) {
     action(
-      info.name + (key === activeRegion ? ' · Current' : ''),
+      info.name +
+        ', ' +
+        info.state +
+        (key === activeRegion ? ' · Current' : ' · ' + Math.ceil(info.size / 1e6) + ' MB'),
       key === activeRegion ? 'circle-check' : 'download',
       async () => {
         if (key === activeRegion) {
-          map.fit()
+          map?.fit()
           return
         }
         toast('Opening ' + info.name + '…')
@@ -136,13 +157,14 @@ function settings() {
     })
 }
 $('region').onclick = settings
+$('maps').onclick = () => (nationwide ? settings() : enableUS())
 
 function expand(open) {
   $('planner').classList.toggle('collapsed', !open)
   $('grip').setAttribute('aria-expanded', open)
   $('grip').setAttribute('aria-label', open ? 'Collapse planner' : 'Expand planner')
   $('planner').scrollTop = 0
-  if (map && !simulation) map.fit()
+  if (map && !navigation) map.fit()
 }
 $('grip').onclick = () => expand($('planner').classList.contains('collapsed'))
 let touchY
@@ -240,22 +262,57 @@ document.addEventListener('pointerdown', (e) => {
   if (!e.target.closest('#results, .entry')) hideResults()
 })
 
-async function showResults(index, text) {
+async function showResults(index, text, submit = false) {
   const id = ++searchId
   $('options').hidden = true
   const box = $('results')
   box.hidden = false
   box.replaceChildren()
   try {
-    const results = text.trim() ? await search(text) : suggestions
+    if (nationwide && text.trim() && !submit) {
+      const button = document.createElement('button')
+      button.innerHTML = icon('search')
+      button.append('Search United States')
+      button.onclick = () => showResults(index, text, true)
+      box.append(button)
+      return
+    }
+    if (submit) box.textContent = 'Searching…'
+    const results = text.trim()
+      ? nationwide
+        ? await searchUS(text.trim())
+        : await search(text)
+      : suggestions
     if (id !== searchId) return
+    box.replaceChildren()
     if (!text && index === 0) {
       const here = document.createElement('button')
       here.innerHTML = icon('locate') + 'Use my location'
       here.onclick = () => useLocation()
       box.append(here)
     }
-    if (!results.length) box.append('No match in ' + regions[region].name + '.')
+    if (!text) {
+      const pick = document.createElement('button')
+      pick.innerHTML = icon('map-pin') + 'Choose on map'
+      pick.onclick = () => {
+        hideResults()
+        toast('Tap a location on the map.')
+        $('map').style.cursor = 'crosshair'
+        $('map').onclick = (e) => {
+          const point = map.pointAt(e.clientX, e.clientY)
+          cancelReport()
+          if (!inRegion(activeRegion, point)) {
+            toast('Choose a point within this map.')
+            return
+          }
+          stops[index] = [point[1].toFixed(5) + ', ' + point[0].toFixed(5), 'Map pin', point]
+          renderFields()
+          plan()
+        }
+      }
+      box.append(pick)
+    }
+    if (text && !results.length) box.append('No matches. Try including the city and state.')
     for (const result of results.slice(0, 5)) {
       const button = document.createElement('button')
       button.innerHTML = icon('map-pin') + '<span></span>'
@@ -273,7 +330,7 @@ async function showResults(index, text) {
       box.append(button)
     }
   } catch (error) {
-    toast(error.message)
+    if (id === searchId) box.textContent = error.message
   }
 }
 function focusField(i) {
@@ -286,9 +343,11 @@ function clearRoutes() {
   map.position = null
   map.draw()
   $('options').hidden = true
-  $('start').textContent = 'Preview routes'
-  $('export').disabled = $('share').disabled = $('gps').disabled = $('start').disabled = true
-  $('swap').disabled = true
+  const fromGPS = !stops[0] && stops.slice(1).every(Boolean)
+  $('start').textContent = fromGPS ? 'Navigate from my location' : 'Start navigation'
+  $('start').disabled = !fromGPS
+  $('export').disabled = $('share').disabled = true
+  $('swap').disabled = !stops.every(Boolean)
   $('status').textContent = ''
 }
 
@@ -310,18 +369,21 @@ async function plan(fit = true) {
     return
   }
   const id = ++version
-  $('export').disabled = $('share').disabled = $('gps').disabled = $('start').disabled = true
+  $('export').disabled = $('share').disabled = $('start').disabled = true
   $('status').textContent = 'Planning…'
   try {
     const points = stops.map((s) => s[2])
-    const routes = await Promise.all(priorities.map((_, i) => routeFor(points, i)))
+    const routes = nationwide
+      ? await online({ action: 'route', stops: points, mode })
+      : await Promise.all(priorities.map((_, i) => routeFor(points, i)))
     if (id !== version) return
     map.routes = routes
     $('status').textContent = ''
     $('options').hidden = false
-    $('export').disabled = $('share').disabled = $('gps').disabled = $('start').disabled = false
-    $('start').innerHTML = icon('navigation') + 'Start simulation'
-    select(choice, fit)
+    $('routes').style.setProperty('--count', routes.length)
+    $('export').disabled = $('share').disabled = $('start').disabled = false
+    $('start').innerHTML = icon('navigation') + 'Start navigation'
+    select(Math.min(choice, routes.length - 1), fit)
   } catch (error) {
     if (id !== version) return
     clearRoutes()
@@ -333,7 +395,8 @@ function select(index, fit = false) {
   map.selected = choice = index
   $('routes').replaceChildren()
   map.routes.forEach((r, i) => {
-    const { icon: symbol, name } = priorities[i]
+    const symbol = nationwide ? 'route' : priorities[i].icon
+    const name = nationwide ? (i === 0 ? 'Suggested' : 'Alternate ' + i) : priorities[i].name
     const button = document.createElement('button')
     button.className = 'choice'
     button.setAttribute('aria-pressed', i === choice)
@@ -362,7 +425,9 @@ function select(index, fit = false) {
         .slice(1)
         .map((i) => stops[i][0])
         .join(' → ')
-    : ''
+    : nationwide
+      ? 'Online routes · No live traffic estimates'
+      : ''
   if (fit) map.fit()
   else map.draw()
 }
@@ -385,7 +450,7 @@ $('swap').onclick = () => {
   plan()
 }
 $('new').onclick = () => {
-  stopSimulation()
+  endNavigation()
   expand(true)
   history.replaceState(null, '', location.pathname)
   stops = [null, null]
@@ -412,9 +477,9 @@ $('export').onclick = () => exportTrack(map.routes[choice], stops)
 $('in').onclick = () => map.zoom(1.4)
 $('out').onclick = () => map.zoom(1 / 1.4)
 $('center').onclick = () => {
-  if (simulation && map.position) {
-    simulation.follow = true
-    map.scale = 0.55
+  if (navigation && map.position) {
+    navigation.follow = true
+    map.scale = DRIVE_SCALE
     map.updatePosition(map.position, true)
   } else map.fit()
 }
@@ -428,9 +493,9 @@ function marker(type, i) {
   if (type === 'moving') el.innerHTML = icon('navigation')
   if (type.startsWith('bubble')) {
     el.textContent = minutes(map.routes[i]) + ' min'
-    el.setAttribute('aria-label', priorities[i].name + ' route')
+    el.setAttribute('aria-label', nationwide ? 'Route ' + (i + 1) : priorities[i].name + ' route')
     el.onclick = () => {
-      if (!simulation) {
+      if (!navigation) {
         hideResults()
         select(i)
       }
@@ -468,7 +533,8 @@ function reportsChanged(items) {
     avoid.some(Boolean)
   map.reports = items
   map.drawPins()
-  if (!simulation && stops.every(Boolean) && reroute && map.routes.length) plan(false)
+  if (!navigation && !nationwide && stops.every(Boolean) && reroute && map.routes.length)
+    plan(false)
 }
 function reportAt(name, point) {
   if (!inRegion(activeRegion, point)) {
@@ -476,10 +542,8 @@ function reportAt(name, point) {
     return
   }
   reports
-    .add(name, point, simulation?.demo)
-    .then(() =>
-      toast(reports.user && !simulation?.demo ? 'Report shared' : 'Report saved on this device'),
-    )
+    .add(name, point)
+    .then(() => toast(reports.user ? 'Report shared' : 'Report saved on this device'))
     .catch((error) => toast(error.message))
 }
 $('report').onclick = () => {
@@ -488,7 +552,7 @@ $('report').onclick = () => {
     return
   }
   const position = map.position
-  const shared = reports.user && !simulation?.demo
+  const shared = reports.user
   modal(
     'Report an obstacle',
     (position ? 'Use the current position. ' : 'Choose a type, then tap the map. ') +
@@ -527,6 +591,7 @@ function useLocation(start = false) {
   navigator.geolocation.getCurrentPosition(
     async ({ coords }) => {
       if (id !== version) return
+      $('toast').hidden = true
       const point = [coords.longitude, coords.latitude]
       if (!inRegion(activeRegion, point)) {
         await nearby(point)
@@ -536,10 +601,15 @@ function useLocation(start = false) {
         toast('Location is too imprecise. Try again outdoors.')
         return
       }
-      stops[0] = ['My location', regions[activeRegion].name, point]
+      if (start && map.routes.length && distance(point, map.routes[choice].line[0]) < 40) {
+        begin(point)
+        return
+      }
+      stops[0] = ['My location', nationwide ? 'United States' : regions[activeRegion].name, point]
       renderFields()
       await plan()
-      if (start && version === id + 1 && map.routes.length) begin(false)
+      if (start && version === id + 1 && map.routes.length) begin(point)
+      else if (!start && stops.includes(null)) focusField(stops.indexOf(null))
     },
     () => toast('Could not get a location. Check location permission and try again.'),
     geoOptions,
@@ -549,11 +619,12 @@ const offered = new Set()
 async function nearby(point) {
   const next = Object.keys(regions).find((key) => key !== activeRegion && inRegion(key, point))
   if (!next) {
-    toast('Outside the available Georgia maps.')
+    if (!nationwide && !dialog.open && inRegion('usa', point)) enableUS()
+    else toast('Outside the available maps.')
     return
   }
   const outside = !inRegion(activeRegion, point)
-  if (offered.has(next) && simulation) return
+  if (offered.has(next) && navigation) return
   if (
     !offered.has(next + '-download') &&
     localStorage.getItem('autoRegion') === 'on' &&
@@ -578,62 +649,68 @@ async function nearby(point) {
     )
   }
 }
-function stopSimulation() {
-  if (!simulation) return
+function endNavigation() {
+  if (!navigation) return
   window.speechSynthesis?.cancel()
-  clearInterval(simulation.timer)
-  if (simulation.watch !== undefined) navigator.geolocation.clearWatch(simulation.watch)
-  simulation = null
-  $('drive').hidden = true
+  if (navigation.watch !== undefined) navigator.geolocation.clearWatch(navigation.watch)
+  navigation.lock?.release()
+  navigation = null
+  document.body.classList.remove('driving')
+  $('new').before($('mic'))
+  $('drive').hidden = $('maneuver').hidden = true
   $('plan').hidden = false
+  $('center').setAttribute('aria-label', 'Fit route')
   map.position = null
   map.fit()
 }
-$('start').onclick = () => begin(true)
-$('gps').onclick = () => {
+$('start').onclick = () => {
   modal(
-    'GPS field test',
-    'Replan from your current location and follow your position while Pilo is open. Turn restrictions and lane guidance are incomplete. Test as a passenger, never rely on this for driving.',
+    'Start navigation',
+    'Use your current location and follow GPS while Pilo is open. This build is for passenger testing. Directions can miss restrictions, closures and lane changes.' +
+      (nationwide ? ' Online routing sends coordinates to the routing service.' : ''),
   )
   action('Use my location', 'locate', () => useLocation(true))
 }
 
-function begin(demo) {
+async function keepAwake() {
+  const session = navigation
+  if (!session || session.arrived || document.hidden || !navigator.wakeLock) return
+  try {
+    const lock = await navigator.wakeLock.request('screen')
+    if (session !== navigation || session.arrived) lock.release()
+    else session.lock = lock
+  } catch {
+    /* Some platforms decline wake locks in low power mode. */
+  }
+}
+document.addEventListener('visibilitychange', keepAwake)
+
+function begin(firstFix) {
   cancelReport()
   expand(true)
-  const tripState = (simulation = { demo, follow: !demo })
+  const tripState = (navigation = { follow: true })
+  keepAwake()
   let route = map.routes[choice],
     guide = new Guidance(route)
   let destinations = route.order.map((i) => stops[i])
   $('plan').hidden = true
-  $('drive').hidden = false
-  $('drive').innerHTML =
-    '<span class="hint">' +
-    (demo ? 'Route simulation · 60×' : 'GPS field test') +
-    '</span><h2 id="street"></h2>' +
-    '<p id="remaining"></p><button id="checkReport" class="outline" hidden></button><div class="row">' +
-    (demo ? '<button class="outline" id="pause">Pause</button>' : '') +
-    '<button class="outline" id="voice" aria-label="Toggle spoken directions" aria-pressed="false">' +
-    icon('volume-x') +
-    '</button>' +
-    '<button class="outline" id="send">' +
-    icon('share-2') +
-    'Share</button><button class="outline" id="gpx">GPX</button></div>' +
-    '<button class="primary" id="end">End ' +
-    (demo ? 'simulation' : 'GPS test') +
-    '</button>'
+  $('drive').hidden = $('maneuver').hidden = false
+  document.body.classList.add('driving')
+  $('voice').after($('mic'))
+  $('center').setAttribute('aria-label', 'Recenter on my location')
   $('send').onclick = share
   $('gpx').onclick = () => exportTrack(route, stops)
   $('end').onclick = () => {
-    stopSimulation()
+    endNavigation()
     plan()
   }
-  let paused = false,
-    voice = null,
+  let voice = null,
     spoken = null,
     misses = 0,
     planning = false,
-    elapsed = 0
+    retryAfter = 0
+  $('voice').setAttribute('aria-pressed', 'false')
+  $('voice').innerHTML = icon('volume-x')
   const reviewed = new Set()
   $('voice').onclick = () => {
     if (voice) {
@@ -653,16 +730,31 @@ function begin(demo) {
     $('voice').innerHTML = icon(voice ? 'volume-2' : 'volume-x')
   }
   function show(point, at) {
-    const { text, units, remaining } = guide.directions(at)
+    const { text, units, remaining, cue } = guide.directions(at)
     $('street').textContent = text
+    $('turnDistance').textContent = units?.replace(/^in /, '') || 'Destination'
+    $('turnIcon').innerHTML = icon(
+      !remaining
+        ? 'flag'
+        : text.includes('right')
+          ? 'arrow-right'
+          : text.includes('left')
+            ? 'arrow-left'
+            : 'navigation',
+    )
+    const seconds = (remaining / guide.total) * route.seconds
+    $('eta').textContent = new Date(Date.now() + seconds * 1000).toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+    })
     $('remaining').textContent = remaining
-      ? units + ' · ' + miles({ meters: remaining }) + ' left'
+      ? minutes({ seconds }) + ' min · ' + miles({ meters: remaining })
       : 'Trip complete'
-    if (voice && text !== spoken && !window.speechSynthesis.speaking) {
+    if (voice && cue !== spoken && !window.speechSynthesis.speaking) {
       const utterance = new SpeechSynthesisUtterance(text + ' ' + (units || ''))
       utterance.voice = voice
       window.speechSynthesis.speak(utterance)
-      spoken = text
+      spoken = cue
     }
     map.updatePosition(point, tripState.follow)
     const near = map.reports.find(
@@ -677,32 +769,21 @@ function begin(demo) {
       }
     }
     if (!remaining) {
-      clearInterval(tripState.timer)
-      if (demo) $('pause').disabled = true
-      else navigator.geolocation.clearWatch(tripState.watch)
+      tripState.arrived = true
+      if (tripState.watch !== undefined) navigator.geolocation.clearWatch(tripState.watch)
+      tripState.lock?.release()
     }
   }
-  if (demo) {
-    $('pause').onclick = () => {
-      paused = !paused
-      $('pause').textContent = paused ? 'Resume' : 'Pause'
-    }
-    const tick = () => {
-      if (paused) return
-      const at = guide.total * Math.min(1, elapsed / Math.max(1, route.seconds))
-      show(guide.sample(at), at)
-      elapsed += 3
-    }
-    tripState.timer = setInterval(tick, 50)
-    tick()
-    map.fit()
-    return
-  }
-  map.scale = 0.5
-  show(route.line[0], 0)
+  map.scale = DRIVE_SCALE
+  map.position = firstFix
+  map.draw()
+  const initial = guide.match(firstFix)
+  map.bearing = initial.bearing
+  show(firstFix, initial.at)
+  if (tripState.arrived) return
   tripState.watch = navigator.geolocation.watchPosition(
     async ({ coords }) => {
-      if (tripState !== simulation || planning || coords.accuracy > 65) return
+      if (tripState !== navigation || tripState.arrived || planning || coords.accuracy > 65) return
       const point = [coords.longitude, coords.latitude]
       if (!inRegion(activeRegion, point)) {
         nearby(point)
@@ -714,13 +795,18 @@ function begin(demo) {
       )
         nearby(point)
       const match = guide.match(point)
+      map.bearing =
+        Number.isFinite(coords.heading) && coords.speed > 1 ? coords.heading : match.bearing
       if (match.offset < Math.max(40, coords.accuracy)) {
         misses = 0
         show(match.point, match.at)
         return
       }
       map.updatePosition(point, tripState.follow)
-      if (++misses < 3) return
+      $('street').textContent = 'Checking your position'
+      $('turnDistance').textContent = 'Off route'
+      if (++misses < 3 || Date.now() < retryAfter) return
+      $('street').textContent = 'Finding a new route'
       misses = 0
       planning = true
       try {
@@ -728,21 +814,28 @@ function begin(demo) {
           (_, i) => guide.lengths[route.arrivals[i]] > guide.progress + 12,
         )
         const revised = [['My location', 'GPS', point], ...outstanding]
-        const next = await routeFor(
-          revised.map((p) => p[2]),
-          choice,
-        )
-        if (simulation !== tripState) return
+        const points = revised.map((p) => p[2])
+        const updated = nationwide ? await online({ action: 'route', mode, stops: points }) : null
+        const next = updated ? updated[0] : await routeFor(points, choice)
+        if (navigation !== tripState) return
         destinations = next.order.map((i) => revised[i])
         guide = new Guidance(next)
+        spoken = null
         route = next
         stops = revised
         renderFields()
-        map.routes[choice] = next
+        if (updated) {
+          map.routes = updated
+          map.selected = choice = 0
+        } else map.routes[choice] = next
+        map.bearing = guide.match(point).bearing
         map.draw()
         show(point, 0)
         toast('Route updated from your location.')
       } catch (error) {
+        if (navigation !== tripState) return
+        retryAfter = Date.now() + 15000
+        $('street').textContent = 'Waiting to reroute'
         toast(error.message)
       } finally {
         planning = false
@@ -778,8 +871,6 @@ $('mic').onclick = () => {
         recenter: 'center',
         'end trip': 'end',
         'new route': 'new',
-        pause: 'pause',
-        resume: 'pause',
       }
       if (Object.hasOwn(commands, phrase) && $(commands[phrase])) {
         $(commands[phrase]).click()
@@ -790,7 +881,7 @@ $('mic').onclick = () => {
         reportAt(type, map.position)
         return
       }
-      if (!simulation && phrase.startsWith('navigate to ')) {
+      if (!navigation && phrase.startsWith('navigate to ')) {
         expand(true)
         const field = $('stops').querySelectorAll('input')[stops.length - 1]
         field.focus()
@@ -804,27 +895,43 @@ $('mic').onclick = () => {
 
 async function boot() {
   $('options').hidden = true
-  const key = activeRegion
-  $('city').textContent = regions[key].name + ', GA'
-  $('map').setAttribute(
-    'aria-label',
-    'Street map of ' + regions[key].name + '. Drag to pan and pinch or scroll to zoom.',
-  )
-  $('status').textContent = 'Opening ' + regions[key].name + ' map…'
-  document.title = 'Pilo · ' + regions[key].name
-  const bytes = await openPack(key)
-  const pack = await request(null, bytes)
-  map = new StreetMap($('map'), pack, center(key))
+  await loadCatalog()
+  const requested = trip?.region || region
+  const permitted = localStorage.getItem('usOnline') === 'yes'
+  activeRegion =
+    requested === 'usa' && permitted
+      ? 'usa'
+      : Object.hasOwn(regions, requested)
+        ? requested
+        : 'atlanta'
+  nationwide = activeRegion === 'usa'
+  const info = regions[activeRegion]
+  const title = nationwide ? 'United States' : info.name + ', ' + info.state
+  $('city').textContent = title
+  document.title = 'Pilo · ' + title
+  $('status').textContent = 'Opening ' + title + '…'
+  $('onlineCredit').hidden = !nationwide
+  $('maps').querySelector('span').textContent = nationwide ? 'Offline maps' : 'US map'
+  $('options').querySelector('.avoid').hidden = nationwide
+  if (nationwide) map = await NationalMap.create($('map'), toast)
+  else {
+    const pack = await request(null, await openPack(activeRegion))
+    map = new StreetMap($('map'), pack, center(activeRegion))
+  }
+  $('map').setAttribute('aria-label', 'Street map of ' + title)
   map.marker = marker
   map.onGesture = () => {
-    if (simulation) simulation.follow = false
+    if (navigation) navigation.follow = false
   }
-  const places = await Promise.all(regions[key].examples.map(search))
-  suggestions = places.map((list) => list[0]).filter(Boolean)
-  if (!trip) stops = suggestions.slice(0, 2)
-  reports = new Reports(key, reportsChanged)
+  suggestions = nationwide
+    ? []
+    : (await Promise.all(info.examples.map(search))).map((list) => list[0]).filter(Boolean)
+  if (trip && (!trip.region || trip.region === activeRegion)) stops = trip.stops
+  reports = new Reports(activeRegion, reportsChanged)
   renderFields()
   await plan()
+  if (!map.routes.length) map.fit()
+  if (requested === 'usa' && !permitted) enableUS(true)
   const check = () =>
     updatePacks()
       .then((changed) => {

@@ -4,4 +4,6 @@
 *.woff2 binary
 *.png binary
 /data/*.json -diff -text
+/data/regions.json diff text
+/web/vendor/* -diff -text
 *.wasm binary

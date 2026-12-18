@@ -6,6 +6,12 @@ from playwright.sync_api import expect, sync_playwright
 
 URL = "http://127.0.0.1:4317/"
 
+def choose_trip(page, start="Georgia Aquarium", end="Piedmont Park"):
+    for label,place in [("Starting point",start),("Destination",end)]:
+        page.get_by_label(label,exact=True).fill(place)
+        page.locator("#results button").first.click()
+    expect(page.locator("#start")).to_be_enabled(timeout=15000)
+
 
 def check(page):
     errors = []
@@ -21,6 +27,7 @@ def check(page):
 
     page.route("**/*", offline)
     page.goto(URL)
+    choose_trip(page)
     start = page.locator("#start")
     expect(start).to_be_enabled(timeout=15000)
     expect(page.locator(".choice")).to_have_count(3)
@@ -52,13 +59,9 @@ def check(page):
     page.get_by_text("Gone", exact=True).click()
     expect(page.locator(".pin.report")).to_have_count(0)
     expect(start).to_be_enabled()
-    start.click()
-    page.locator("#pause").click()
-    expect(page.locator("#pause")).to_have_text("Resume")
-    page.locator("#send").click()
+    page.locator("#share").click()
     link = page.evaluate("navigator.clipboard.readText()")
     assert link.startswith(URL + "#")
-    page.locator("#end").click()
     page.locator("#new").click()
     page.get_by_label("Starting point").fill("225 Baker St")
     page.locator("#results button").first.click()

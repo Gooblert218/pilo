@@ -36,6 +36,13 @@ def verify(url):
     assert bob("feed",region="savannah")["reports"] == []
     bob("confirm",401,id=row["id"])
     bob("register", user="bob", password="temporary test 2")
+    for region, point in [("usa", [-149.9, 61.22]), ("honolulu", [-157.85, 21.3]),
+                          ("washington", [-77.04, 38.89])]:
+        bob("add", region=region, point=point, kind="Crash")
+        shared, = alice("feed", region=region)["reports"]
+        assert shared["point"] == point and shared["name"] == "Crash"
+    bob("add", 400, region="usa", point=[0, 0], kind="Traffic")
+    bob("add", 400, region="washington", point=[-84.39, 33.77], kind="Traffic")
     bob("confirm",id=row["id"])
     bob("clear",id=row["id"])
     assert not alice("feed",region="atlanta")["reports"]
@@ -52,10 +59,13 @@ def verify(url):
 with TemporaryDirectory() as directory:
     root = Path(directory)
     (root/"data").mkdir()
-    for key in ("atlanta","decatur","savannah"):
+    catalog=Path("data/regions.json").read_bytes()
+    (root/"data/regions.json").write_bytes(catalog)
+    for key in json.loads(catalog):
         (root/"data"/(key+".json")).write_text("{}")
     server = subprocess.Popen([str(exe)],cwd=root,stdout=subprocess.PIPE,
-                              env=dict(os.environ,PILO_PORT="0"),text=True)
+                              env=dict(os.environ, PILO_PORT="0", PILO_BIND="127.0.0.1",
+                                       PILO_SECURE_COOKIES="0"), text=True)
     try:
         verify(server.stdout.readline().split()[-1]+"/community")
     finally:

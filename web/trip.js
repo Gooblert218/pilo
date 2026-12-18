@@ -1,3 +1,4 @@
+import { distance } from './projection.js'
 export const modes = {
   car: ['car-front', 'Drive'],
   bike: ['bike', 'Bike'],
@@ -72,9 +73,7 @@ export function routeLink(stops, mode, choice, region) {
 export function distances(line) {
   const result = [0]
   for (let i = 1; i < line.length; i++) {
-    const dx = (line[i][0] - line[i - 1][0]) * 92400
-    const dy = (line[i][1] - line[i - 1][1]) * 111195
-    result.push(result.at(-1) + Math.hypot(dx, dy))
+    result.push(result.at(-1) + distance(line[i], line[i - 1]))
   }
   return result
 }

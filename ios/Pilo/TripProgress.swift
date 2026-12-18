@@ -2,12 +2,19 @@ import AVFoundation
 import CoreLocation
 import SwiftUI
 
-/// Foreground field testing only. A location fix is never sent to a server.
+/// Foreground GPS. Online planning sends the starting fix with the trip.
 final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var location: CLLocation?
     @Published private(set) var error: String?
     @Published private(set) var tracking = false
     @Published var spoken = false
+    @Published private(set) var instruction = ""
+    @Published private(set) var distance = ""
+    @Published private(set) var remainingMeters = 0.0
+    @Published private(set) var eta: Date?
+    private var guidance: Guidance?
+    private var misses = 0
+    private var retryAfter = Date.distantPast
 
     private let manager = CLLocationManager()
     private let speaker = AVSpeechSynthesizer()
@@ -35,6 +42,12 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
         tracking = false
         location = nil
         lastStreet = nil
+        guidance = nil
+        misses = 0
+        retryAfter = .distantPast
+        instruction = ""
+        distance = ""
+        eta = nil
         speaker.stopSpeaking(at: .immediate)
     }
 
@@ -61,37 +74,44 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
         self.error = error.localizedDescription
     }
 
-    func announce(_ street: String) {
+    // Return the remaining stop indices only after sustained deviation.
+    func update(_ route: Route, fix: CLLocation) -> [Int]? {
+        if guidance?.route.id != route.id {
+            guidance = Guidance(route)
+            lastStreet = nil
+            misses = 0
+        }
+        guard let guidance else { return nil }
+        if !guidance.match(fix) {
+            eta = nil
+            instruction = "Off route"
+            distance = "Checking your position"
+            misses += 1
+            guard misses >= 3, Date() >= retryAfter else { return nil }
+            misses = 0
+            retryAfter = Date().addingTimeInterval(20)
+            return guidance.remainingStops
+        }
+        misses = 0
+        let turn = guidance.nextTurn
+        instruction = turn.text
+        distance = turn.distance
+        announce(instruction, distance: distance)
+        remainingMeters = guidance.remainingMeters
+        if remainingMeters <= 12 {
+            eta = nil
+            manager.stopUpdatingLocation()
+            UIApplication.shared.isIdleTimerDisabled = false
+        } else {
+            eta = Date().addingTimeInterval(guidance.remainingSeconds)
+        }
+        return nil
+    }
+
+    private func announce(_ street: String, distance: String) {
         guard spoken, !street.isEmpty, street != lastStreet else { return }
         lastStreet = street
         speaker.stopSpeaking(at: .word)
-        speaker.speak(AVSpeechUtterance(string: street))
-    }
-}
-
-struct RoadReport: Identifiable {
-    let id = UUID()
-    let kind: String
-    let point: [Double]
-    let expires = Date().addingTimeInterval(1800)
-}
-
-extension Route {
-    func street(at fix: CLLocation) -> String {
-        var nearest = 0
-        var best = Double.infinity
-        for (index, point) in line.enumerated() {
-            let dx = (point[0] - fix.coordinate.longitude) * 92_400
-            let dy = (point[1] - fix.coordinate.latitude) * 111_195
-            let squared = dx * dx + dy * dy
-            if squared < best {
-                nearest = index
-                best = squared
-            }
-        }
-        if best > 100 * 100 { return "Away from route" }
-        if nearest == line.count - 1 && best < 20 * 20 { return "Arrived" }
-        let name = steps.last(where: { $0.index <= nearest })?.street ?? ""
-        return name.isEmpty ? "Follow route" : name
+        speaker.speak(AVSpeechUtterance(string: distance.isEmpty ? street : "In \(distance), \(street)"))
     }
 }

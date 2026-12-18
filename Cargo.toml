@@ -9,7 +9,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 default = ["server"]
-server = ["dep:axum", "dep:tokio", "dep:tower-http", "dep:argon2", "dep:rand_core", "dep:rusqlite","dep:sha2"]
+server = ["dep:axum", "dep:tokio", "dep:tower-http", "dep:argon2", "dep:rand_core", "dep:rusqlite","dep:sha2","dep:reqwest"]
 
 [[bin]]
 name = "pilo"
@@ -19,7 +19,8 @@ required-features = ["server"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 axum = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"], optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net","sync","time"], optional = true }
+reqwest = { version = "0.12", default-features=false, features=["native-tls","json","gzip"], optional=true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
 argon2 = {version="0.5",optional=true}
 rand_core = {version="0.6",features=["getrandom"],optional=true}

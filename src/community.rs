@@ -122,6 +122,11 @@ fn credentials(
     let mut random = [0u8; 32];
     OsRng.fill_bytes(&mut random);
     let token = format!("{:x}", Sha256::digest(random));
+    let secure = if std::env::var("PILO_SECURE_COOKIES").as_deref() == Ok("1") {
+        "; Secure"
+    } else {
+        ""
+    };
     db.execute(
         "INSERT INTO sessions VALUES(?1,?2,unixepoch()+2592000)",
         params![Sha256::digest(token.as_bytes()).as_slice(), user],
@@ -130,14 +135,20 @@ fn credentials(
     Ok((
         [(
             header::SET_COOKIE,
-            format!("pilo={token}; HttpOnly; SameSite=Strict; Path=/community; Max-Age=2592000"),
+            format!(
+                "pilo={token}; HttpOnly; SameSite=Strict; Path=/community; Max-Age=2592000{secure}"
+            ),
         )],
         Json(json!({"user":user})),
     )
         .into_response())
 }
 
-fn handle(headers: HeaderMap, action: Action) -> Result<Response, Error> {
+fn handle(
+    regions: crate::catalog::Catalog,
+    headers: HeaderMap,
+    action: Action,
+) -> Result<Response, Error> {
     let db = connection()?;
     let token = headers
         .get(header::COOKIE)
@@ -187,11 +198,10 @@ fn handle(headers: HeaderMap, action: Action) -> Result<Response, Error> {
             kind,
             point: [x, y],
         } => {
-            let bounds = match region.as_str() {
-                "atlanta" => [-84.46, 33.697, -84.313, 33.843],
-                "decatur" => [-84.331, 33.724, -84.24, 33.821],
-                "savannah" => [-81.147, 32.024, -81.052, 32.101],
-                _ => return Err(BAD),
+            let bounds = if region == "usa" && crate::national::us_extent([x, y]) {
+                [-180., -90., 180., 90.]
+            } else {
+                regions.get(&region).ok_or(BAD)?.bounds
             };
             if !["Police", "Traffic", "Crash", "Road work"].contains(&kind.as_str())
                 || x < bounds[0]
@@ -218,7 +228,11 @@ fn handle(headers: HeaderMap, action: Action) -> Result<Response, Error> {
     Ok(Json(json!({"ok":true})).into_response())
 }
 
-pub async fn community(headers: HeaderMap, Json(action): Json<Action>) -> Result<Response, Error> {
+pub async fn community(
+    axum::extract::State(regions): axum::extract::State<crate::catalog::Catalog>,
+    headers: HeaderMap,
+    Json(action): Json<Action>,
+) -> Result<Response, Error> {
     static LIMIT: std::sync::LazyLock<Arc<Semaphore>> =
         std::sync::LazyLock::new(|| Arc::new(Semaphore::new(3)));
     let permit = LIMIT
@@ -227,7 +241,7 @@ pub async fn community(headers: HeaderMap, Json(action): Json<Action>) -> Result
         .map_err(|_| (StatusCode::TOO_MANY_REQUESTS, "Try again shortly."))?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        handle(headers, action)
+        handle(regions, headers, action)
     })
     .await
     .map_err(|_| DB)?

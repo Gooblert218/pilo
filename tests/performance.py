@@ -1,5 +1,6 @@
 """Repeatable input-to-animation-frame benchmark. Run against a release build."""
 from playwright.sync_api import sync_playwright, expect
+from browser import choose_trip
 
 DRAG = """async () => {
  const map = document.querySelector('#map')
@@ -28,6 +29,7 @@ with sync_playwright() as driver:
         page = browser.new_page(viewport=dict(width=width,height=height), device_scale_factor=density)
         page.on("pageerror", lambda error: print(str(error)))
         page.goto("http://127.0.0.1:4317")
+        choose_trip(page)
         expect(page.locator("#start")).to_be_enabled(timeout=20000)
         page.wait_for_timeout(1200)
         print(width, page.evaluate(DRAG),flush=True)

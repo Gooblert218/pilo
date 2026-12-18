@@ -1,12 +1,16 @@
 // Cache only the application shell. Packs use a separate, hash-checked store.
 // POSTs (including accounts and reports) never enter this cache.
-const version = 'pilo-shell-2'
+const version = 'pilo-shell-4'
 const files = [
   '/',
   '/app.js',
   '/index.html',
   '/style.css',
   '/map.js',
+  '/national.js',
+  '/overlay.js',
+  '/vendor/maplibre-gl.js',
+  '/vendor/maplibre-gl.css',
   '/map-worker.js',
   '/projection.js',
   '/planner-worker.js',
