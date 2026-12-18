@@ -6,6 +6,11 @@ struct RouteMap: UIViewRepresentable {
     let server: String
     let route: Route?
     let fix: CLLocation?
+    let tracking: Bool
+    let locate: CLLocation?
+    let recenter: Int
+    let mode: Travel
+    let moved: (CLLocationCoordinate2D) -> Void
     let destination: Place?
     let save: Bool
     let night: Bool
@@ -14,7 +19,12 @@ struct RouteMap: UIViewRepresentable {
 
     final class Coordinator: NSObject, MLNMapViewDelegate {
         var current: UUID?
-        var lastFix: Date?
+        var lastZoom: Double?
+        var following = false
+        var preview = false
+        var lastCenter: CLLocation?
+        var recenter = 0
+        var useCourse = false
         var parent: RouteMap
         var visible = [String]()
         var rows = [Place]()
@@ -29,6 +39,12 @@ struct RouteMap: UIViewRepresentable {
 
         func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
             updateAddresses(mapView)
+            guard !parent.tracking else { return }
+            let point = mapView.centerCoordinate
+            let center = CLLocation(latitude: point.latitude, longitude: point.longitude)
+            if let lastCenter, center.distance(from: lastCenter) < 25 { return }
+            lastCenter = center
+            DispatchQueue.main.async { [weak self] in self?.parent.moved(point) }
         }
 
         private func updateAddresses(_ map: MLNMapView) {
@@ -69,7 +85,7 @@ struct RouteMap: UIViewRepresentable {
         }
 
         @objc func tap(_ gesture: UITapGestureRecognizer) {
-            guard let map = gesture.view as? MLNMapView, parent.fix == nil, map.zoomLevel >= 16 else { return }
+            guard let map = gesture.view as? MLNMapView, !parent.tracking, map.zoomLevel >= 16 else { return }
             let p = map.convert(gesture.location(in: map), toCoordinateFrom: map)
             let location = CLLocation(latitude: p.latitude, longitude: p.longitude)
             var nearest: Place?
@@ -106,15 +122,45 @@ struct RouteMap: UIViewRepresentable {
 
     func updateUIView(_ map: MLNMapView, context: Context) {
         context.coordinator.parent = self
-        let tracking = fix != nil
-        let changed = map.showsUserLocation != tracking
-        if changed { map.showsUserLocation = tracking }
-        // Camera updates are independent of the route UUID. Never refit the
-        // whole polyline when a new fix arrives or guidance recalculates.
-        if let fix, context.coordinator.lastFix != fix.timestamp {
-            map.setCenter(fix.coordinate, zoomLevel: followZoom, animated: !changed)
+        let state = context.coordinator
+        let changed = state.following != tracking
+        let requested = state.recenter != recenter
+        state.following = tracking
+        state.recenter = recenter
+        let showLocation = tracking ? fix != nil : locate != nil
+        if map.showsUserLocation != showLocation {
+            map.showsUserLocation = showLocation
+            map.showsUserHeadingIndicator = true
         }
-        context.coordinator.lastFix = fix?.timestamp
+        // MapLibre interpolates the camera and listens to the compass independently
+        // of route matching. A pan cancels following until the user recenters.
+        if tracking {
+            if changed || requested || fix == nil {
+                state.lastZoom = nil
+                state.useCourse = false
+            }
+            if let fix, state.lastZoom == nil || map.userTrackingMode != .none {
+                let course = TrackingPolicy.useCourse(mode: mode, fix: fix, previous: state.useCourse)
+                state.useCourse = course
+                let target: MLNUserTrackingMode = course ? .followWithCourse : .followWithHeading
+                if state.lastZoom == nil {
+                    map.setCenter(fix.coordinate, zoomLevel: followZoom, animated: false)
+                    state.lastZoom = followZoom
+                } else if abs((state.lastZoom ?? followZoom) - followZoom) > 0.15 {
+                    map.setZoomLevel(followZoom, animated: true)
+                    state.lastZoom = followZoom
+                }
+                if map.userTrackingMode != target { map.userTrackingMode = target }
+            }
+        } else if changed || state.current != route?.id {
+            map.userTrackingMode = .none
+            map.direction = 0
+            state.lastZoom = nil
+        } else if let locate, requested || (route == nil && !state.preview) {
+            state.preview = true
+            map.setCenter(locate.coordinate, zoomLevel: 16, animated: false)
+            map.userTrackingMode = .followWithHeading
+        }
         guard changed || context.coordinator.current != route?.id else { return }
         context.coordinator.current = route?.id
         if let old = map.annotations { map.removeAnnotations(old) }

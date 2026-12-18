@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import GoogleSignIn
 
 struct RoadReport: Identifiable {
     let kind: String
@@ -18,7 +19,7 @@ struct RoadReport: Identifiable {
     }
 }
 
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -27,12 +28,13 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// A foreground session keeps cookies in memory. Guest reports are never uploaded.
+/// A single session owns the server origin, credentials and private account state.
 @MainActor
 final class Community: ObservableObject {
     @Published private(set) var user: String?
     @Published private(set) var shared: [RoadReport] = []
     @Published var notice = ""
+    private var token: String?
     private var endpoint: URL?
     private var session: URLSession?
     private var ticket = 0
@@ -40,6 +42,7 @@ final class Community: ObservableObject {
 
     private struct Reply: Decodable {
         let user: String?
+        let nonce: String?
         let reports: [Item]?
         struct Item: Decodable {
             let id: Int
@@ -53,6 +56,8 @@ final class Community: ObservableObject {
         guard let endpoint, let session else { throw URLError(.badURL) }
         var request = URLRequest(url: endpoint, timeoutInterval: 10)
         request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        if let token { request.setValue("pilo=" + token, forHTTPHeaderField: "Cookie") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body = fields
         body["action"] = action
@@ -60,32 +65,87 @@ final class Community: ObservableObject {
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
         guard self.session === session else { throw CancellationError() }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard http.statusCode == 200 else {
+            if http.statusCode == 401 && token != nil { disconnect(forget: true) }
             let message = String(decoding: data.prefix(200), as: UTF8.self)
-            throw NSError(domain: "Pilo", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+            throw NSError(domain: "Pilo", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: message])
         }
-        return try JSONDecoder().decode(Reply.self, from: data)
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        if ["login", "register", "google"].contains(action) {
+            guard let header = http.value(forHTTPHeaderField: "Set-Cookie"),
+                  let cookie = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: endpoint)
+                    .first(where: { $0.name == "pilo" }),
+                  cookie.value.count == 64, cookie.value.allSatisfy(\.isHexDigit),
+                  let name = reply.user else { throw URLError(.badServerResponse) }
+            try SessionStore(endpoint: endpoint).save(cookie.value)
+            token = cookie.value
+            user = name
+            notice = ""
+        }
+        return reply
+    }
+
+    private func connect(_ server: String) throws {
+        guard let base = Region.serverURL(server), AppConfig.server.isEmpty || server == AppConfig.server
+        else { throw URLError(.badURL) }
+        disconnect(forget: false)
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+        endpoint = base.appendingPathComponent("community")
+    }
+
+    func restore(server: String) async {
+        if endpoint == Region.serverURL(server)?.appendingPathComponent("community"), user != nil { return }
+        guard !server.isEmpty else { disconnect(forget: false); return }
+        do {
+            try connect(server)
+            guard let endpoint, let saved = SessionStore(endpoint: endpoint).read() else { return }
+            token = saved
+            let reply = try await post("session")
+            user = reply.user
+        } catch is CancellationError {
+            return
+        } catch {
+            if token != nil { notice = "Account offline. Your saved trips are available." }
+        }
     }
 
     func signIn(server: String, name: String, password: String, register: Bool) async throws {
-        guard let base = URL(string: server), let host = base.host,
-              base.scheme == "https" || (base.scheme == "http" && ["localhost", "127.0.0.1"].contains(host))
-        else { throw URLError(.badURL) }
-        session?.invalidateAndCancel()
-        session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
-        endpoint = base.appendingPathComponent("community")
-        let reply = try await post(register ? "register" : "login", ["user": name, "password": password])
-        guard let account = reply.user else { throw URLError(.badServerResponse) }
-        user = account
-        notice = ""
+        try connect(server)
+        _ = try await post(register ? "register" : "login", ["user": name, "password": password])
+    }
+
+    func signInWithGoogle(server: String, presenting: UIViewController) async throws {
+        guard AppConfig.googleEnabled && server == AppConfig.server else { throw URLError(.badURL) }
+        try connect(server)
+        let original = session
+        let challenge = try await post("challenge")
+        guard let nonce = challenge.nonce else { throw URLError(.badServerResponse) }
+        let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenting, hint: nil,
+                                                              additionalScopes: nil, nonce: nonce)
+        defer { GIDSignIn.sharedInstance.signOut() }
+        guard session === original, let credential = result.user.idToken?.tokenString
+        else { throw URLError(.userAuthenticationRequired) }
+        _ = try await post("google", ["token": credential])
     }
 
     func signOut() async {
+        let original = session
         _ = try? await post("logout")
-        disconnect()
+        if session === original { disconnect(forget: true) }
     }
 
-    private func disconnect() {
+    func deleteAccount() async throws {
+        _ = try await post("delete")
+        disconnect(forget: true)
+    }
+
+    private func disconnect(forget: Bool) {
+        if forget, let endpoint { SessionStore(endpoint: endpoint).clear() }
+        token = nil
         resetFeed()
         session?.invalidateAndCancel()
         session = nil
@@ -109,7 +169,7 @@ final class Community: ObservableObject {
         do {
             let reply = try await post("feed", ["region": region])
             guard current == ticket else { return }
-            guard reply.user == user else { disconnect(); return }
+            guard reply.user == user else { disconnect(forget: true); return }
             shared = (reply.reports ?? []).compactMap { item in
                 guard item.point.count == 2 else { return nil }
                 return RoadReport(kind: item.name, point: item.point,
@@ -130,58 +190,6 @@ final class Community: ObservableObject {
             await refresh(region: region)
         } catch {
             if endpoint == destination { notice = "Report update failed" }
-        }
-    }
-}
-
-struct AccountView: View {
-    @ObservedObject var community: Community
-    @Binding var server: String
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var password = ""
-    @State private var register = false
-    @State private var error = ""
-    @State private var working = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                if let user = community.user {
-                    Text("Signed in as \(user)")
-                    Button("Sign out") {
-                        working = true
-                        Task { await community.signOut(); dismiss() }
-                    }
-                } else {
-                    Section {
-                        TextField("HTTPS Pilo server", text: $server)
-                            .keyboardType(.URL).textInputAutocapitalization(.never)
-                        TextField("Username", text: $name)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        SecureField("Password", text: $password)
-                        Toggle("Create a new account", isOn: $register)
-                        Button(register ? "Create account" : "Sign in") {
-                            working = true
-                            Task {
-                                defer { password = ""; working = false }
-                                do {
-                                    try await community.signIn(server: server, name: name,
-                                                               password: password, register: register)
-                                    dismiss()
-                                } catch { self.error = error.localizedDescription }
-                            }
-                        }
-                        if !error.isEmpty { Text(error).foregroundStyle(.red) }
-                    } footer: {
-                        Text("Signed-in reports share the location and type on this server. Guest reports stay on this device. Sessions end when you close the app.")
-                    }
-                }
-            }
-            .disabled(working)
-            .navigationTitle("Road reports")
-            .toolbar { Button("Done") { dismiss() }.disabled(working) }
-            .interactiveDismissDisabled(working)
         }
     }
 }

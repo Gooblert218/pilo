@@ -40,7 +40,7 @@ struct Region: Identifiable, Hashable {
     }
 
     static func serverURL(_ server: String) -> URL? {
-        guard let url = URL(string: server), let host = url.host,
+        guard let url = URL(string: server), let host = url.host, !host.isEmpty, url.path.isEmpty || url.path == "/",
               url.query == nil, url.fragment == nil, url.user == nil, url.password == nil,
               url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(host))
         else { return nil }

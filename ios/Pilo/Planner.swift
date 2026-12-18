@@ -21,6 +21,12 @@ struct Place: Codable, Identifiable {
         }
     }
 
+    init(name: String, detail: String, point: [Double]) {
+        self.name = name
+        self.detail = detail
+        self.point = point
+    }
+
     init(placeholder: String) {
         name = placeholder
         detail = ""
@@ -88,6 +94,7 @@ private struct Failure: Decodable, LocalizedError {
 actor Planner {
     static let shared = Planner()
     private var loaded: String?
+    private let api = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
 
     private func call<T: Decodable>(_ body: [String: Any], in region: Region) throws -> T {
         if loaded != region.id {
@@ -110,28 +117,31 @@ actor Planner {
     }
 
     private func remote<T: Decodable>(_ body: [String: Any], server: String, path: String = "national") async throws -> T {
-        guard let base = URL(string: server), let host = base.host,
-              base.scheme == "https" || (base.scheme == "http" && ["localhost", "127.0.0.1"].contains(host)) else {
+        guard let base = Region.serverURL(server) else {
             throw Failure(error: "Enter the HTTPS URL of your Pilo server.")
         }
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await api.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw Failure(error: "Could not plan online. Check the server and selected locations.")
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    func suggestions(_ query: String, server: String) async throws -> [Place] {
-        try await remote(["query": query], server: server, path: "addresses/search")
+    func suggestions(_ query: String, server: String, near: [Double]?) async throws -> [Place] {
+        var body: [String: Any] = ["query": query]
+        body["near"] = near
+        return try await remote(body, server: server, path: "addresses/search")
     }
 
-    func search(_ query: String, in region: Region, server: String) async throws -> [Place] {
-        let body = ["action": "search", "query": query]
+    func search(_ query: String, in region: Region, server: String, near: [Double]? = nil) async throws -> [Place] {
+        var body: [String: Any] = ["action": "search", "query": query]
+        body["near"] = near
         if query.isEmpty { return [] }
+        if region.online && server.isEmpty { return try await Photon.shared.search(query, near: near) }
         if region.online { return try await remote(body, server: server) }
         return try call(body, in: region)
     }

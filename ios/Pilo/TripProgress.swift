@@ -2,8 +2,18 @@ import AVFoundation
 import CoreLocation
 import SwiftUI
 
+enum TrackingPolicy {
+    // Keep compass heading while walking. Separate thresholds avoid toggling
+    // between GPS course and heading for each fix in stop-and-go traffic.
+    static func useCourse(mode: Travel, fix: CLLocation, previous: Bool) -> Bool {
+        mode != .walk && fix.course >= 0 && fix.horizontalAccuracy <= 30 &&
+            fix.speed >= (previous ? 2.0 : 3.5)
+    }
+}
+
 /// Foreground GPS. Online planning sends the starting fix with the trip.
 final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var nearby: CLLocation?
     @Published private(set) var location: CLLocation?
     @Published private(set) var error: String?
     @Published private(set) var tracking = false
@@ -20,6 +30,9 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
     private var misses = 0
     private var retryAfter = Date.distantPast
 
+    private var locating = false
+    private var expiry: Task<Void, Never>?
+    private var lastFixTime = Date.distantPast
     private let manager = CLLocationManager()
     private let speaker = AVSpeechSynthesizer()
     private var cues = Set<String>()
@@ -29,10 +42,31 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 8
+        manager.distanceFilter = kCLDistanceFilterNone
     }
 
-    func start() {
+    // Fetch a fresh search origin without starting navigation or a background watch.
+    func locate(requestAccess: Bool = false) {
+        guard !tracking, !locating else { return }
+        switch manager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
+            locating = true
+            manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+            manager.requestLocation()
+        case .notDetermined where requestAccess:
+            locating = true
+            manager.requestWhenInUseAuthorization()
+        case .denied, .restricted:
+            nearby = nil
+            if requestAccess { error = "Enable location in Settings to find nearby places." }
+        default: break
+        }
+    }
+
+    func start(mode: Travel) {
+        locating = false
+        manager.activityType = mode == .car ? .automotiveNavigation : .fitness
+        manager.desiredAccuracy = mode == .car ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
         error = nil
         tracking = true
         if manager.authorizationStatus == .notDetermined {
@@ -43,8 +77,10 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
     }
 
     func stop() {
+        expiry?.cancel()
         manager.stopUpdatingLocation()
         tracking = false
+        lastFixTime = .distantPast
         location = nil
         cues.removeAll()
         lanes = []
@@ -60,7 +96,14 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        guard tracking else { return }
+        if !tracking {
+            if locating && manager.authorizationStatus != .notDetermined {
+                locating = false
+                locate(requestAccess: true)
+            }
+            if [.denied, .restricted].contains(manager.authorizationStatus) { nearby = nil }
+            return
+        }
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
             manager.startUpdatingLocation()
@@ -72,16 +115,31 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard tracking, let fix = locations.last else { return }
+        guard let fix = locations.last else { return }
+        locating = false
+        if (0...3000).contains(fix.horizontalAccuracy), abs(fix.timestamp.timeIntervalSinceNow) < 60 {
+            nearby = fix
+            error = nil
+        }
+        guard tracking, fix.timestamp > lastFixTime else { return }
         guard (0...65).contains(fix.horizontalAccuracy), abs(fix.timestamp.timeIntervalSinceNow) < 15 else {
+            if let location, abs(location.timestamp.timeIntervalSinceNow) < 3 { return }
             lostFix()
             return
         }
         error = nil
+        lastFixTime = fix.timestamp
         location = fix
+        expiry?.cancel()
+        expiry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            guard let self, self.tracking, self.location?.timestamp == fix.timestamp else { return }
+            self.lostFix()
+        }
     }
 
     private func lostFix() {
+        expiry?.cancel()
         location = nil
         lanes = []
         eta = nil
@@ -91,6 +149,7 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        locating = false
         guard tracking else { return }
         lostFix()
         self.error = error.localizedDescription
@@ -145,6 +204,7 @@ final class TripProgress: NSObject, ObservableObject, CLLocationManagerDelegate 
         remainingMeters = guidance.remainingMeters
         if remainingMeters <= 12 {
             eta = nil
+            expiry?.cancel()
             manager.stopUpdatingLocation()
             UIApplication.shared.isIdleTimerDisabled = false
         } else {

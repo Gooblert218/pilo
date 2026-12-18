@@ -37,7 +37,7 @@ static CLIENT: LazyLock<Client> = LazyLock::new(|| {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum Query {
-    Search { query: String },
+    Search { query: String, near: Option<Point> },
     Route { mode: String, stops: Vec<Point> },
 }
 
@@ -88,7 +88,84 @@ fn endpoint(key: &str, default: &str) -> String {
         .to_string()
 }
 
-async fn search(query: &str) -> Result<Value, Failure> {
+fn canonical_query(query: &str) -> &str {
+    match query.to_ascii_lowercase().replace([' ', '-'], "").as_str() {
+        "racetrack" | "racetrac" => "RaceTrac",
+        "burgerking" => "Burger King",
+        "chickfila" => "Chick-fil-A",
+        "mcdonalds" => "McDonald's",
+        _ => query,
+    }
+}
+
+fn distance_to(hit: &Value, [lon, lat]: Point) -> f64 {
+    let x = hit[2][0].as_f64().unwrap_or_default();
+    let y = hit[2][1].as_f64().unwrap_or_default();
+    let half_dx = ((x - lon) / 2.).to_radians().sin();
+    let half_dy = ((y - lat) / 2.).to_radians().sin();
+    half_dy.powi(2) + lat.to_radians().cos() * y.to_radians().cos() * half_dx.powi(2)
+}
+
+fn rank(places: &mut [Value], query: &str, near: Option<Point>) {
+    let term = query.to_lowercase();
+    let score = |hit: &Value| {
+        let label = hit[0].as_str().unwrap_or_default().to_lowercase();
+        let class = if label == term {
+            0
+        } else if label.starts_with(&term) || term.starts_with(&label) {
+            1
+        } else if label.contains(&term) {
+            2
+        } else {
+            3
+        };
+        (
+            class,
+            hit[1].as_str().is_some_and(|s| s.starts_with("Estimated")),
+        )
+    };
+    places.sort_by(|a, b| {
+        score(a).cmp(&score(b)).then_with(|| {
+            near.map_or(std::cmp::Ordering::Equal, |p| {
+                distance_to(a, p).total_cmp(&distance_to(b, p))
+            })
+        })
+    });
+}
+
+// A store and its pumps may be separate OSM features. Merge only close,
+// same-name features with compatible address details, keeping the fuller address.
+fn distinct_places(places: Vec<Value>) -> Vec<Value> {
+    let mut unique: Vec<Value> = Vec::new();
+    for hit in places {
+        let Ok(point) = serde_json::from_value::<Point>(hit[2].clone()) else {
+            continue;
+        };
+        let detail = hit[1].as_str().unwrap_or_default();
+        let duplicate = unique.iter_mut().find(|other| {
+            let previous = other[1].as_str().unwrap_or_default();
+            let gap = distance_to(other, point);
+            hit[0] == other[0]
+                && (gap < (5.0_f64 / 12_742_000.).powi(2)
+                    || (!detail.is_empty()
+                        && !previous.is_empty()
+                        && (previous.ends_with(detail) || detail.ends_with(previous))
+                        && gap < (50.0_f64 / 12_742_000.).powi(2)))
+        });
+        match duplicate {
+            Some(old) if detail.len() > old[1].as_str().unwrap_or_default().len() => *old = hit,
+            Some(_) => (),
+            None => unique.push(hit),
+        }
+    }
+    unique
+}
+
+async fn search(query: &str, near: Option<Point>) -> Result<Value, Failure> {
+    if near.is_some_and(|point| !us_extent(point)) {
+        return Err((StatusCode::BAD_REQUEST, "Choose a US search area."));
+    }
+    let query = canonical_query(query);
     if !(3..=190).contains(&query.len()) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -96,12 +173,20 @@ async fn search(query: &str) -> Result<Value, Failure> {
         ));
     }
     let base = endpoint("PILO_PHOTON", "https://photon.komoot.io");
-    let photon = get(CLIENT.get(format!("{base}/api/")).query(&[
+    let mut request = CLIENT.get(format!("{base}/api/")).query(&[
         ("q", query),
         ("lang", "en"),
-        ("limit", "10"),
+        ("limit", "20"),
         ("countrycode", "US"),
-    ]));
+    ]);
+    if let Some([lon, lat]) = near {
+        request = request.query(&[
+            ("lon", format!("{lon:.2}")),
+            ("lat", format!("{lat:.2}")),
+            ("location_bias_scale", "0.1".to_owned()),
+        ]);
+    }
+    let photon = get(request);
     let numbered = query.starts_with(|c: char| c.is_ascii_digit()) && query.contains(' ');
     let (result, mut places) = if numbered {
         tokio::join!(photon, crate::addresses::resolve(query))
@@ -109,6 +194,7 @@ async fn search(query: &str) -> Result<Value, Failure> {
         (photon.await, Vec::new())
     };
     if result.is_err() && !places.is_empty() {
+        rank(&mut places, query, near);
         return Ok(json!(places));
     }
     let result = result?;
@@ -146,7 +232,11 @@ async fn search(query: &str) -> Result<Value, Failure> {
             }
         }
     }
-    places.sort_by_key(|hit| hit[1].as_str().is_some_and(|s| s.starts_with("Estimated")));
+    if !numbered {
+        places = distinct_places(places);
+    }
+    rank(&mut places, query, near);
+    rank(&mut alternatives, query, near);
     places.extend(alternatives);
     Ok(json!(places))
 }
@@ -285,7 +375,24 @@ async fn routes(mode: &str, stops: &[Point]) -> Result<Value, Failure> {
 
 pub async fn national(Json(payload): Json<Query>) -> Result<Json<Value>, Failure> {
     match payload {
-        Query::Search { query } => search(query.trim()).await.map(Json),
+        Query::Search { query, near } => search(query.trim(), near).await.map(Json),
         Query::Route { mode, stops } => routes(&mode, &stops).await.map(Json),
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn merge_pumps_with_store_and_preserve_other_street_numbers() {
+        let rows = distinct_places(vec![
+            json!(["RaceTrac", "Main St, GA", [-84.1, 34.19]]),
+            json!(["RaceTrac", "100 Main St, GA", [-84.1, 34.1902]]),
+            json!(["RaceTrac", "120 Main St, GA", [-84.1, 34.1904]]),
+            json!(["RaceTrac", "Main St, GA", [-84.15, 34.19]]),
+        ]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0][1], "100 Main St, GA");
     }
 }

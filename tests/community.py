@@ -28,6 +28,12 @@ def client(url):
 def verify(url):
     alice, bob = client(url), client(url)
     report = dict(region="atlanta", kind="Traffic", point=[-84.39,33.77])
+    alice("session", 401)
+    alice("delete", 401)
+    alice("verifiedgoogle", 422, user="alice")
+    assert len(alice("challenge")["nonce"]) == 64
+    alice("google", 413, token="x"*17000)
+    alice("google", 503, token="fake")
     alice("add", 401, **report)
     issue = dict(kind="Missing building", point=report["point"], note="Test footprint")
     alice("correction", 401, **issue)
@@ -61,6 +67,15 @@ def verify(url):
         assert db.execute("SELECT kind, note FROM corrections").fetchall() == [(issue["kind"], issue["note"])]
         db.execute("UPDATE reports SET expires=0")
     db.close()
+    assert alice("session")["user"] == "alice"
+    other = client(url)
+    other("login", user="alice", password="temporary test 1")
+    alice("delete")
+    other("session", 401)
+    alice("login", 401, user="alice", password="temporary test 1")
+    with sqlite3.connect(root/".pilo/community.sqlite") as db:
+        assert not db.execute("SELECT * FROM corrections").fetchall()
+    db.close()
     assert not alice("feed",region="atlanta")["reports"]
 
 with TemporaryDirectory() as directory:
@@ -72,7 +87,7 @@ with TemporaryDirectory() as directory:
         (root/"data"/(key+".json")).write_text("{}")
     server = subprocess.Popen([str(exe)],cwd=root,stdout=subprocess.PIPE,
                               env=dict(os.environ, PILO_PORT="0", PILO_BIND="127.0.0.1",
-                                       PILO_SECURE_COOKIES="0"), text=True)
+                                       PILO_SECURE_COOKIES="0", PILO_GOOGLE_CLIENT_ID=""), text=True)
     try:
         verify(server.stdout.readline().split()[-1]+"/community")
     finally:

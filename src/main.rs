@@ -3,6 +3,7 @@ mod archives;
 mod buildings;
 mod catalog;
 mod community;
+mod google;
 mod limits;
 mod national;
 mod shell;
@@ -91,7 +92,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/addresses/search", post(addresses::suggest))
         .route("/glyphs/{range}", get(tiles::glyphs))
         .route("/national", post(national::national))
-        .route("/community", post(community::community))
+        .route(
+            "/community",
+            post(community::community).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/versions", get(move || async move { Json(versions) }))
         .route("/api", post(request))
         .route_service("/map", ServeFile::new("data/atlanta.json"))
@@ -103,6 +107,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse::<std::net::IpAddr>()?;
     let listener = tokio::net::TcpListener::bind((address, port)).await?;
     println!("Pilo is ready at http://{}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

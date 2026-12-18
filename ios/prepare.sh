@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p ios/Generated/simulator ios/Generated/device
+python3 tools/ios_config.py
 python3 tools/native_style.py
 case "$(uname -m)" in
     arm64) simulator=aarch64-apple-ios-sim ;;

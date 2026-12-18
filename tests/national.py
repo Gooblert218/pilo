@@ -19,7 +19,13 @@ class Provider(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         query = parse_qs(url.query)
-        if url.path == "/api/":
+        if url.path == "/api/" and query["q"] == ["RaceTrac"]:
+            assert query["lat"] == ["40.75"] and query["lon"] == ["-74.00"]
+            data = {"features": [
+                {"geometry": {"coordinates": points[i]},
+                 "properties": {"countrycode": "US", "name": name}}
+                for i, name in [(0, "RaceTrac Drive"), (3, "RaceTrac"), (2, "RaceTrac")]]}
+        elif url.path == "/api/":
             assert query["q"] == ["New York"] and query["countrycode"] == ["US"]
             data = {"features": [
                 {"geometry": {"coordinates": points[0]},
@@ -59,6 +65,9 @@ def verify(url):
     post(400, action="route", mode="plane", stops=points)
     post(400, action="route", mode="car", stops=[points[0]] * 2)
     assert post(action="search", query="New York") == [["Station", "New York", points[0]]]
+    hits = post(action="search", query="racetrack", near=[-74.001, 40.751])
+    assert [p[2] for p in hits] == [points[2], points[3], points[0]]
+    post(400, action="search", query="Burger King", near=[0,0])
     route, = post(action="route", mode="car", stops=points)
     assert route["order"] == order and route["line"] == [points[i] for i in order]
     assert route["arrivals"] == [0, 1, 2, 3]

@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreLocation
 import MapLibre
+import GoogleSignIn
 
 @main
 struct PiloApp: App {
@@ -8,6 +9,7 @@ struct PiloApp: App {
         WindowGroup {
             if !Region.packs.isEmpty {
                 TripView()
+                    .onOpenURL { url in _ = GIDSignIn.sharedInstance.handle(url) }
             } else {
                 ContentUnavailableView("Offline maps unavailable", systemImage: "map",
                     description: Text("Reinstall Pilo with its bundled maps."))
@@ -26,7 +28,7 @@ struct TripView: View {
     @State private var restored = false
     @State private var confirmClear = false
     @AppStorage("saveTrips") private var saveTrips = true
-    @AppStorage("piloServer") private var server = ""
+    @State private var server = AppConfig.initialServer
     @State private var showServer = false
     @State private var submittedServer = ""
     @State private var mode: Travel = .car
@@ -35,14 +37,17 @@ struct TripView: View {
     @State private var editing: Editing?
     @State private var tappedAddress: Place?
     @State private var arrivalPicker = false
-    @Environment(\.colorScheme) private var systemTheme
-    @AppStorage("appearance") private var appearance = "auto"
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var mapCenter: CLLocationCoordinate2D?
+    @State private var recenter = 0
+    @AppStorage("onboarded") private var onboarded = false
+    @AppStorage("appearance") private var appearance = "day"
+    @AppStorage("onlineSuggestions") private var onlineSuggestions = true
     @AppStorage("speedAlert") private var speedAlert = false
-    private var night: Bool { appearance == "night" || (appearance == "auto" && systemTheme == .dark) }
+    private var night: Bool { appearance == "night" }
     @State private var message = ""
     @StateObject private var progress = TripProgress()
     @StateObject private var community = Community()
-    @AppStorage("reportServer") private var reportServer = ""
     @State private var showAccount = false
     @State private var localReports: [RoadReport] = []
     @State private var reviewed: Set<String> = []
@@ -58,6 +63,13 @@ struct TripView: View {
         guard routes.indices.contains(selected), routes[selected].order.count == stops.count else { return nil }
         return routes[selected]
     }
+    private var missingCoverage: Bool {
+        guard server.isEmpty else { return false }
+        guard !region.online, let fix = progress.nearby else { return region.online }
+        let point = [fix.coordinate.longitude, fix.coordinate.latitude]
+        return Region.covering([Place(location: point)]).online
+    }
+
     private var inputs: [String] {
         var keys = stops.map { $0.id + ($0.arrival?.kind ?? "") } + [mode.rawValue, region.id, server]
         if !region.online {
@@ -70,9 +82,22 @@ struct TripView: View {
     var body: some View {
         VStack(spacing: 0) {
             RouteMap(region: region, server: server, route: route, fix: progress.location,
+                     tracking: progress.tracking, locate: progress.nearby, recenter: recenter,
+                     mode: mode, moved: { mapCenter = $0 },
                      destination: stops.last, save: saveTrips, night: night,
                      followZoom: progress.zoom) { tappedAddress = $0 }
                 .id((server.isEmpty ? region.id : server) + (night ? "-night" : "-day"))
+                .overlay(alignment: .bottomTrailing) {
+                    Button {
+                        if !progress.tracking { progress.locate(requestAccess: true) }
+                        recenter += 1
+                    } label: {
+                        Image(systemName: "location.north.fill")
+                            .frame(width: 46, height: 46).background(.regularMaterial, in: Circle())
+                    }
+                    .accessibilityLabel("Follow my location and heading")
+                    .padding(.trailing, 12).padding(.bottom, 36)
+                }
                 .overlay(alignment: .topLeading) {
                     if mode == .car, let fix = progress.location, fix.speed >= 0, progress.eta != nil {
                         SpeedPanel(fix: fix, server: server, save: saveTrips).padding(12)
@@ -100,16 +125,17 @@ struct TripView: View {
                     }
                     Divider()
                     Picker("Appearance", selection: $appearance) {
-                        Text("System").tag("auto")
-                        Text("Day").tag("day")
+                        Text("Light").tag("day")
                         Text("Night").tag("night")
                     }
                     Toggle("Highlight speeding", isOn: $speedAlert)
+                    Toggle("Online search suggestions", isOn: $onlineSuggestions)
                     Toggle("Save trips automatically", isOn: $saveTrips)
                     Button("Clear saved trips", role: .destructive) { confirmClear = true }
-                    Button("Pilo server") { submittedServer = server; showServer = true }
-                    Button(community.user ?? "Sign in for shared reports") {
-                        if reportServer.isEmpty { reportServer = server }
+                    if AppConfig.server.isEmpty && community.user == nil {
+                        Button("Pilo server") { submittedServer = server; showServer = true }
+                    }
+                    Button(community.user ?? "Sign in or create account") {
                         showAccount = true
                     }
                 }.disabled(progress.tracking)
@@ -118,6 +144,10 @@ struct TripView: View {
                     expanded.toggle()
                 }.labelStyle(.iconOnly).frame(width: 44, height: 44)
             }.padding(.horizontal)
+            if missingCoverage {
+                Text("This area needs a Pilo server for maps and routing. Choose one in Saved trips.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+            }
             if !mapStatus.isEmpty { Text(mapStatus).font(.caption).foregroundStyle(.secondary) }
             if progress.tracking { fieldControls }
             if expanded {
@@ -194,7 +224,7 @@ struct TripView: View {
               }.frame(maxHeight: 365)
             }
         }
-        .preferredColorScheme(appearance == "auto" ? nil : appearance == "night" ? .dark : .light)
+        .preferredColorScheme(night ? .dark : .light)
         .sheet(isPresented: $arrivalPicker) {
             if let stop = stops.last, stop.isSet {
                 ArrivalPicker(place: stop, region: region, server: server, night: night, mode: mode) {
@@ -202,7 +232,21 @@ struct TripView: View {
                 }
             }
         }
-        .task { history = await TripLibrary.shared.list() }
+        .fullScreenCover(isPresented: Binding(get: { !onboarded }, set: { _ in })) {
+            WelcomeView(community: community, server: $server) {
+                onboarded = true
+                progress.locate(requestAccess: $0)
+            }
+        }
+        .task {
+            if appearance == "auto" { appearance = "day" }
+            if onboarded { progress.locate() }
+            history = await TripLibrary.shared.list()
+        }
+        .task(id: server) {
+            if AppConfig.server.isEmpty { UserDefaults.standard.set(server, forKey: "piloServer") }
+            await community.restore(server: server)
+        }
         .task(id: [route?.id.uuidString ?? "", server, String(saveTrips)]) {
             mapStatus = ""
             guard saveTrips, let route else { return }
@@ -248,10 +292,17 @@ struct TripView: View {
             Text("Enter your HTTPS Pilo server. OpenFreeMap serves tiles. Photon receives searches. FOSSGIS receives stops and routing coordinates and may log them.")
         }
         .alert("Start navigation", isPresented: $showGPSNotice) {
-            Button("Use my location") { startFromGPS = true; progress.start(); expanded = false }
+            Button("Use my location") { startFromGPS = true; progress.start(mode: mode); expanded = false }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("For passenger testing only. Turn restrictions and lane guidance are incomplete.")
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, onboarded else { return }
+            progress.locate()
+            if community.user == nil && !showAccount {
+                Task { await community.restore(server: server) }
+            }
         }
         .onChange(of: progress.location) { _, fix in
             guard let fix else { return }
@@ -286,7 +337,7 @@ struct TripView: View {
             }
         }
         .sheet(isPresented: $showAccount) {
-            AccountView(community: community, server: $reportServer)
+            AccountView(community: community, server: $server)
         }
         .task(id: community.user) {
             while !Task.isCancelled {
@@ -296,11 +347,12 @@ struct TripView: View {
             }
         }
         .sheet(item: $editing) { field in
-            PlacePicker(region: region, server: server, history: history) { place in
+            PlacePicker(region: region, server: server, history: history,
+                        fallback: mapCenter ?? region.center, location: progress.nearby) { place in
                 if field.id == stops.count { stops.insert(place, at: stops.count - 1) }
                 else { stops[field.id] = place }
                 editing = nil
-            }
+            }.onAppear { progress.locate() }
         }
         .task(id: inputs) {
             if plannedInputs == inputs && !routes.isEmpty { return }
@@ -441,68 +493,5 @@ struct TripView: View {
             }
             Button("End trip") { progress.stop() }
         }.padding(.horizontal)
-    }
-}
-
-private struct PlacePicker: View {
-    let region: Region
-    let server: String
-    let history: [SavedTrip]
-    let choose: (Place) -> Void
-    @State private var query = ""
-    @State private var submitted = ""
-    @State private var results: [Place] = []
-    @State private var errorMessage = ""
-
-    var body: some View {
-        NavigationStack {
-            List(results) { place in
-                Button { choose(place) } label: {
-                    VStack(alignment: .leading) {
-                        Text(place.name)
-                        Text(place.detail).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .overlay { if !errorMessage.isEmpty { Text(errorMessage) } }
-            .navigationTitle("Find a place")
-            .searchable(text: $query)
-            .onSubmit(of: .search) { submitted = query }
-            .onChange(of: query) { _, _ in submitted = "" }
-            .task(id: [submitted, query]) {
-                do {
-                    let remote = !submitted.isEmpty
-                    var places = history.flatMap(\.stops).filter { $0.name.localizedCaseInsensitiveContains(query) }
-                    if !region.online {
-                        let bundled = try? await Planner.shared.search(query, in: region, server: server)
-                        places = (bundled ?? []) + places
-                    }
-                    if query.first?.isNumber == true && query.contains(" ") {
-                        if !remote { try await Task.sleep(for: .milliseconds(250)) }
-                        let saved = try await TripLibrary.shared.suggestions(query, server: server)
-                        places = saved + places
-                        if !remote && !server.isEmpty {
-                            let indexed = try? await Planner.shared.suggestions(query, server: server)
-                            places = (indexed ?? []) + places
-                        }
-                    }
-                    if remote {
-                        do {
-                            let online = try await Planner.shared.search(query, in: .usa, server: server)
-                            places = online + places
-                        } catch {
-                            if places.isEmpty { throw error }
-                        }
-                    }
-                    try Task.checkCancellation()
-                    var ids = Set<String>()
-                    results = places.filter { ids.insert($0.id).inserted }
-                    errorMessage = results.isEmpty && !query.isEmpty
-                        ? (remote ? "No matches" : "Press Search for more places") : ""
-                } catch {
-                    if !Task.isCancelled { errorMessage = error.localizedDescription }
-                }
-            }
-        }
     }
 }

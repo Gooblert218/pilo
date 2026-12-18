@@ -94,6 +94,8 @@ docker run --rm -p 127.0.0.1:4317:4317 -v pilo-data:/app/.pilo pilo
 
 ## Native iOS
 
+See the [iPhone setup and security guide](ios/SETUP.md) and [integration plan](ios/PLAN.md). The native app starts in Light mode. Choose Night manually in Saved trips. Nearby search combines saved stops, offline places, address matches and online businesses.
+
 On a Mac with Xcode, Rust via rustup, Python 3 and XcodeGen, run `sh ios/prepare.sh` from the repository root. Open `ios/Pilo.xcodeproj`, allow Swift Package Manager to fetch [MapLibre Native](https://github.com/maplibre/maplibre-gl-native-distribution), and choose a simulator matching the Mac architecture. Device signing and a production bundle identifier still need configuration.
 
 The SwiftUI target bundles five routing packs and local styles including buildings. Configure **Saved trips → Pilo server** with a reachable HTTPS URL for nationwide map tiles, search and routing. The simulator can use the Mac's loopback server. Pilo chooses the appropriate graph from the trip's coordinates. The app saves recent and frequent trip geometry to Application Support and preloads route tiles into MapLibre's ambient cache. iOS can evict map tiles. Native compilation, signing and on-device validation are outstanding.

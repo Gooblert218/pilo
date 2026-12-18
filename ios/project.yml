@@ -3,6 +3,9 @@ options:
   deploymentTarget:
     iOS: '17.0'
 packages:
+  GoogleSignIn:
+    url: https://github.com/google/GoogleSignIn-iOS
+    exactVersion: 10.1.0
   MapLibre:
     url: https://github.com/maplibre/maplibre-gl-native-distribution
     exactVersion: 7.1.0
@@ -16,16 +19,39 @@ targets:
         type: folder
         buildPhase: resources
     dependencies:
+      - package: GoogleSignIn
+        product: GoogleSignIn
+      - package: GoogleSignIn
+        product: GoogleSignInSwift
       - package: MapLibre
         product: MapLibre
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.pilo.navigation
         SWIFT_VERSION: '5.0'
+        INFOPLIST_FILE: Generated/Config.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Follow your position and plan a trip from your current location."
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: "Find places near you and follow your position during navigation."
         SWIFT_OBJC_BRIDGING_HEADER: Pilo/Bridge.h
         OTHER_LDFLAGS: "$(inherited) -lpilo"
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(inherited) $(PROJECT_DIR)/Generated/simulator"
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(inherited) $(PROJECT_DIR)/Generated/device"
+  PiloTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [PiloTests]
+    dependencies:
+      - target: Pilo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pilo.navigation.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: '5.0'
+schemes:
+  Pilo:
+    build:
+      targets:
+        Pilo: all
+    test:
+      targets: [PiloTests]
