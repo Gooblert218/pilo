@@ -37,7 +37,7 @@ export class NationalMap extends MapOverlay {
   static async create(canvas, notify) {
     await new Promise((resolve, reject) => {
       const script = document.createElement('script')
-      script.src = '/vendor/maplibre-gl.js'
+      script.src = 'vendor/maplibre-gl.js'
       script.onload = resolve
       script.onerror = () => reject(Error('Could not load the map renderer.'))
       document.head.append(script)
@@ -45,7 +45,7 @@ export class NationalMap extends MapOverlay {
     const container = document.createElement('div')
     container.id = 'map'
     canvas.replaceWith(container)
-    const style = await (await fetch('/streets.json')).json()
+    const style = await (await fetch('./streets.json')).json()
     window.maplibregl.addProtocol('pilo', mapResource)
     return new NationalMap(container, notify, style)
   }

@@ -819,6 +819,7 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "axum",
+ "mime_guess",
  "rand_core",
  "reqwest",
  "rusqlite",

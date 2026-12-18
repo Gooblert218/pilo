@@ -2,13 +2,21 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <base href="./" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Pilo · Navigation</title>
-    <link rel="icon" href="/icon.png" />
-    <link rel="manifest" href="/app.webmanifest" />
-    <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="icon" href="icon.png" />
+    <link rel="manifest" href="app.webmanifest" />
+    <link rel="apple-touch-icon" href="icon.png" />
     <link rel="stylesheet" href="vendor/maplibre-gl.css" />
     <link rel="stylesheet" href="style.css" />
+    <script>
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {
+          console.warn('Pilo could not update the offline app.')
+        })
+      }
+    </script>
     <script type="module" src="app.js"></script>
   </head>
   <body>

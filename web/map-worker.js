@@ -186,7 +186,7 @@ self.onmessage = async ({ data }) => {
   try {
     if (data.pack) {
       setOrigin(data.home)
-      const font = new FontFace('DM', 'url(/dm-sans.woff2)', { weight: '100 1000' })
+      const font = new FontFace('DM', 'url(./dm-sans.woff2)', { weight: '100 1000' })
       self.fonts.add(font)
       await font.load()
       index(JSON.parse(new TextDecoder().decode(data.pack)))

@@ -13,7 +13,7 @@ function copy(bytes) {
 self.onmessage = async ({ data: { id, pack, body } }) => {
   try {
     if (pack) {
-      const bytes = await (await fetch('/planner.wasm')).arrayBuffer()
+      const bytes = await (await fetch('./planner.wasm')).arrayBuffer()
       core = (await WebAssembly.instantiate(bytes)).instance.exports
       if (!core.pilo_init(copy(new Uint8Array(pack)), pack.byteLength))
         throw Error('Invalid region')

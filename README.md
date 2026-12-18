@@ -6,7 +6,7 @@ Pilo is a mobile-first navigation app in development. Pilo uses one OpenStreetMa
 
 ## Run locally on Windows
 
-Double-click **Start Pilo.cmd** in this checkout. Leave the terminal open while using the app. The launcher reuses an existing instance if one is running. Restart the service after changing Rust code or map packs.
+Double-click **Start Pilo.cmd** in this checkout. Leave the terminal open while using the app. The launcher reuses an existing instance if one is running. Restart the service after changing Rust code, web files or map packs. At startup Pilo gives the current web files a shared version so the browser can update them together without clearing saved trips.
 
 Alternatively, run `cargo run --release --locked` from the repository root with a Rust 2024 toolchain and a working C compiler and linker. The first build downloads dependencies. There is no Node build, system service or separate database to install.
 
@@ -104,6 +104,7 @@ The API tests start temporary loopback servers with isolated databases. The nati
 
 ```sh
 python tests/browser.py
+python tests/upgrade.py
 python tests/mobile.py
 python tests/national_mobile.py
 python tests/cache.py

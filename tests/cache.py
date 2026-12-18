@@ -9,8 +9,8 @@ with sync_playwright() as driver:
     page.goto("http://127.0.0.1:4317/")
     expect(page.locator("#stops input")).to_have_count(2)
     result = page.evaluate("""async () => {
-        const cache = await import('/travel-cache.js')
-        const style = await (await fetch('/streets.json')).json()
+        const cache = await import(new URL('travel-cache.js',document.baseURI))
+        const style = await (await fetch(new URL('streets.json',document.baseURI))).json()
         const houses = style.layers.find(l=>l['source-layer']==='building')
         const numbers = style.layers.find(l=>l['source-layer']==='housenumber')
         const long = cache.corridor([[-122, 40], [-74, 40], [-122, 37]])
@@ -41,7 +41,7 @@ with sync_playwright() as driver:
     page.context.set_offline(True)
     result = page.evaluate("""async () => {
         localStorage.setItem('saveTrips','on')
-        const cache=await import('/travel-cache.js')
+        const cache=await import(new URL('travel-cache.js',document.baseURI))
         const line=[[-118.2,34.04],[-118.21,34.06]]
         const stops=[['New','',line[0]],['Uncached','',line[1]]]
         let status

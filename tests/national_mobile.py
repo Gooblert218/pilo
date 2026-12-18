@@ -67,20 +67,20 @@ with sync_playwright() as driver:
     expect(page.locator("#driveCache")).to_have_text("Map saved offline", timeout=10000)
     assert not external and any(path.startswith("/tiles/14/") for path in tiles)
     coverage = page.evaluate("""async () => {
-        const cache = await import('/travel-cache.js')
+        const cache = await import(new URL('travel-cache.js',document.baseURI))
         const [item] = await cache.trips()
         return {keys:item.assets, ready:(await cache.inventory()).rows[0].ready}
     }""")
     assert coverage["ready"] and {"/" + key for key in coverage["keys"]} <= set(tiles), (coverage, tiles)
     before = len(tiles)
     page.evaluate("""async keys => {
-        const cache = await import('/travel-cache.js')
+        const cache = await import(new URL('travel-cache.js',document.baseURI))
         await Promise.all(keys.map(key=>cache.mapResource({url:'pilo://'+key})))
     }""", coverage["keys"])
     assert not {"/" + key for key in coverage["keys"]}.intersection(tiles[before:])
     # Upcoming intermediate stops take priority over later maneuvers.
     cues = page.evaluate("""async () => {
-        const { Guidance } = await import('/guidance.js')
+        const { Guidance } = await import(new URL('guidance.js',document.baseURI))
         const guide = new Guidance({
             line:[[-74,40.75],[-74,40.76],[-74,40.77],[-73.99,40.77]],
             arrivals:[0,1,3],steps:[{index:2,street:'Main',modifier:'right'}]
@@ -112,7 +112,7 @@ with sync_playwright() as driver:
     page.get_by_text("Clear saved trips and map tiles").tap()
     page.get_by_text("Clear this device", exact=True).tap()
     expect(page.locator("#toast")).to_have_text("Saved trips and tiles cleared.")
-    assert not page.evaluate("async () => (await (await import('/travel-cache.js')).trips()).length")
+    assert not page.evaluate("async () => (await (await import(new URL('travel-cache.js',document.baseURI))).trips()).length")
     assert not errors, errors
     browser.close()
     print("Tile reuse, offline restart, GPS start, street-level follow and offline trip completion passed.")

@@ -1,6 +1,7 @@
 mod catalog;
 mod community;
 mod national;
+mod shell;
 mod tiles;
 use axum::{
     Json, Router,
@@ -11,7 +12,7 @@ use axum::{
 use pilo::Engine;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeFile;
 
 async fn request(
     State(regions): State<catalog::Catalog>,
@@ -66,9 +67,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/versions", get(move || async move { Json(versions) }))
         .route("/api", post(request))
         .route_service("/map", ServeFile::new("data/atlanta.json"))
-        .route_service("/icon.png", ServeFile::new("icon.png"))
-        .fallback_service(ServeDir::new("web"))
-        .with_state(regions);
+        .with_state(regions)
+        .merge(shell::routes()?);
     let port = std::env::var("PILO_PORT").map_or(Ok(4317), |s| s.parse::<u16>())?;
     let address = std::env::var("PILO_BIND")
         .unwrap_or_else(|_| "127.0.0.1".into())

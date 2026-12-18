@@ -1032,8 +1032,6 @@ async function boot() {
   })
   setInterval(check, 3600000)
   check()
-  if ('serviceWorker' in navigator)
-    navigator.serviceWorker.register('/sw.js').catch(() => toast('Offline launch unavailable.'))
 }
 boot().catch((error) => {
   $('status').textContent = 'Could not open map. ' + error.message
