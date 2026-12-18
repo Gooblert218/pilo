@@ -58,7 +58,8 @@ struct RouteMap: UIViewRepresentable {
                 let points = places.map { place in
                     let point = MLNPointFeature()
                     point.coordinate = CLLocationCoordinate2D(latitude: place.point[1], longitude: place.point[0])
-                    point.attributes = ["housenumber": String(place.name.prefix { !$0.isWhitespace })]
+                    let prefix = place.detail.hasPrefix("Estimated") ? "~" : ""
+                    point.attributes = ["housenumber": prefix + String(place.name.prefix { !$0.isWhitespace })]
                     return point
                 }
                 source.shape = MLNShapeCollectionFeature(shapes: points)

@@ -2,6 +2,7 @@ FROM rust:1-bookworm AS build
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY src/ src/
+COPY web/address-terms.json web/
 RUN cargo build --release --locked --bin pilo
 
 FROM debian:bookworm-slim

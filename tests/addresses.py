@@ -42,6 +42,8 @@ def verify(base):
     assert len(rows) == 2, rows
     assert "fixture" in urlopen(base + "/addresses/credits").read().decode()
     assert post("/addresses/search", "1000 Dill Ave SW 30310")[0][0] == "1000 Dill Avenue Southwest"
+    assert post("/addresses/search", "12 Pine Street, Seattle, Washington 98101-1234")[0][0] == "12 Pine Street"
+    assert post("/addresses/search", "5345 Example Cove, Cumming, Georgia 30041")[0][0] == "5345 Example Cv"
     assert post("/addresses/search", "100 Dill Ave") == []
     assert post("/addresses/search", "12 Pine St 98101")[0][1] == "Seattle, WA 98101"
     assert post("/addresses/search", "91-023 Test Rd")[0][1] == "Honolulu, HI 96814"
@@ -65,6 +67,7 @@ with HTTPServer(("127.0.0.1", 0), Provider) as provider, TemporaryDirectory() as
         "1000,Dill Ave,Atlanta,GA,30310,-84.420882,33.718131\n"
         "1002,Dill Ave,Atlanta,GA,30310,-84.421112,33.718101\n"
         "12,Pine Street,Seattle,WA,98101,-122.34,47.61\n"
+        "5345,Example Cv,Cumming,GA,30041,-84.1,34.2\n"
         "91-023,Test Road,Honolulu,HI,96814,-157.85,21.31\n"
         "12,Invalid Road,Seattle,WA,98101,0,0\n")
     for _ in range(2):
@@ -72,6 +75,9 @@ with HTTPServer(("127.0.0.1", 0), Provider) as provider, TemporaryDirectory() as
                         "--exe", exe], cwd=temp, check=True)
     env = dict(os.environ, PILO_BIND="127.0.0.1", PILO_PORT="0", PILO_OVERTURE="off",
                PILO_PHOTON=upstream, PILO_CENSUS=upstream + "/census", NO_PROXY="127.0.0.1")
+    summary = subprocess.check_output([exe, "cache-addresses", "-84.4212", "33.718",
+                                       "-84.4208", "33.7182"], cwd=temp, text=True, env=env)
+    assert "2 indexed records, 0 failed" in summary, summary
     server = subprocess.Popen([exe], cwd=temp, stdout=subprocess.PIPE, text=True, env=env)
     try:
         verify(server.stdout.readline().split()[-1])

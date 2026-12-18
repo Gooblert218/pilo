@@ -1,58 +1,15 @@
 //! Read one z14 address tile at a time. The archive index is shared by all requests.
-use super::{Address, Tile, http};
+use super::{Address, Tile};
 use geo_types::Geometry;
 use mvt_reader::{Reader, feature::Value};
-use pmtiles::{AsyncPmTilesReader, HashMapCache, HttpBackend, TileCoord};
 use serde::Deserialize;
-use tokio::sync::OnceCell;
-
-type Archive = AsyncPmTilesReader<HttpBackend, HashMapCache>;
-static ARCHIVE: OnceCell<Archive> = OnceCell::const_new();
-const BUCKET: &str = "https://overturemaps-extras-us-west-2.s3.amazonaws.com";
-
-async fn archive() -> Result<Archive, String> {
-    let url = if let Ok(url) = std::env::var("PILO_OVERTURE") {
-        url
-    } else {
-        // Only the most recent releases are retained in the public bucket.
-        let listing = http()
-            .get(format!("{BUCKET}/?list-type=2&prefix=tiles/&delimiter=/"))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?
-            .text()
-            .await
-            .map_err(|e| e.to_string())?;
-        let release = listing
-            .split("<Prefix>tiles/")
-            .filter_map(|s| s.split_once("/</Prefix>"))
-            .map(|(release, _)| release)
-            .filter(|s| {
-                (12..=14).contains(&s.len())
-                    && s.bytes().all(|b| b.is_ascii_digit() || b"-.".contains(&b))
-            })
-            .max()
-            .ok_or("No Overture release")?;
-        format!("{BUCKET}/tiles/{release}/addresses.pmtiles")
-    };
-    Archive::new_with_url_and_cache(http().clone(), url, HashMapCache::default())
-        .await
-        .map_err(|e| e.to_string())
-}
 
 pub(super) async fn fetch(tile: Tile) -> Result<Vec<Address>, String> {
-    let reader = ARCHIVE.get_or_try_init(archive).await?;
-    let coord = TileCoord::new(14, tile.0, tile.1).map_err(|e| e.to_string())?;
-    let Some(data) = reader
-        .get_tile_decompressed(coord)
-        .await
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(Vec::new());
-    };
-    tokio::task::spawn_blocking(move || decode(tile, data.to_vec()))
+    let data = crate::archives::addresses(tile).await?;
+    if data.is_empty() {
+        return Ok(vec![]);
+    }
+    tokio::task::spawn_blocking(move || decode(tile, data))
         .await
         .map_err(|e| e.to_string())?
 }

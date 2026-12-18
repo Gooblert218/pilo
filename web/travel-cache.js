@@ -162,11 +162,22 @@ async function addressResource(key, epoch) {
     if (rows.some((r) => !r)) throw Error('Address tile evicted')
     return { rows: rows.flat(), saved: true, download: 0 }
   }
-  if (meta && (!navigator.onLine || Date.now() - meta.used < 14 * DAY)) return cached()
+  // Legacy tiles could be empty even for populated neighborhoods. Recheck
+  // those immediately after upgrading, then retry empty results hourly.
+  const lifetime = meta?.prefixes.length ? 14 * DAY : DAY / 24
+  if (meta && (!navigator.onLine || (meta.version === 2 && Date.now() - meta.used < lifetime)))
+    return cached()
   let rows
   try {
     if (!navigator.onLine) throw Error('Offline')
-    const result = await fetch('/' + key, { signal: AbortSignal.timeout(14000) })
+    const signal = AbortSignal.timeout(14000)
+    let result = await fetch('/' + key, { signal })
+    // Concurrent first loads can hit a briefly busy index. Prefer an existing
+    // device copy, otherwise retry once within the same download deadline.
+    if (!meta && result.status === 503) {
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      result = await fetch('/' + key, { signal })
+    }
     if (!result.ok) throw Error('No address data')
     rows = await result.json()
   } catch (error) {
@@ -187,7 +198,7 @@ async function addressResource(key, epoch) {
       await transaction(['index', 'data'], 'readwrite', (index, data) => {
         for (const p of meta?.prefixes || []) data.delete([p, key])
         for (const [p, bucket] of groups) data.put(bucket, [p, key])
-        index.put({ key, size, used: Date.now(), prefixes: [...groups.keys()] }, key)
+        index.put({ key, size, version: 2, used: Date.now(), prefixes: [...groups.keys()] }, key)
       })
       saved = true
       if (++writes % 32 === 0) prune().catch(() => {})
@@ -212,7 +223,8 @@ function load(key) {
 }
 export async function mapResource({ url }) {
   const key = url.slice('pilo://'.length).split('?')[0]
-  if (!/^(tiles\/\d+\/\d+\/\d+|glyphs\/\d+-\d+)$/.test(key)) throw Error('Invalid map request')
+  if (!/^(tiles\/(?:\d+|buildings)\/\d+\/\d+|glyphs\/\d+-\d+)$/.test(key))
+    throw Error('Invalid map request')
   // MapLibre transfers this buffer to a worker. A concurrent reader needs its own copy.
   return { data: (await load(key)).bytes.slice(0) }
 }
@@ -300,8 +312,10 @@ export async function saveTrip(stops, mode, route, local, started, update) {
     }
     for (const path of keys)
       if (path.startsWith('tiles/14/')) addresses.add(path.replace('tiles/14/', 'addresses/'))
-    const limited = corridorMap.limited || addresses.size + keys.length > MAX_TILES
-    keys.push(...[...addresses].slice(0, MAX_TILES - keys.length))
+    const footprints = [...addresses].map((key) => key.replace('addresses/', 'tiles/buildings/'))
+    const limited =
+      corridorMap.limited || addresses.size + footprints.length + keys.length > MAX_TILES
+    keys.push(...[...addresses, ...footprints].slice(0, MAX_TILES - keys.length))
     record.assets = keys
     record.complete =
       !!old?.complete &&

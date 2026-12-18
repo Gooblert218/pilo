@@ -1,6 +1,12 @@
 {
   "version": 8,
   "sources": {
+    "footprints": {
+      "type": "vector",
+      "tiles": ["pilo://tiles/buildings/{x}/{y}"],
+      "minzoom": 14,
+      "maxzoom": 14
+    },
     "streets": {
       "type": "vector",
       "tiles": ["pilo://tiles/{z}/{x}/{y}"],
@@ -109,6 +115,17 @@
       "layout": {
         "line-cap": "round",
         "line-join": "round"
+      }
+    },
+    {
+      "id": "extra-buildings",
+      "type": "fill",
+      "source": "footprints",
+      "source-layer": "building",
+      "minzoom": 15,
+      "paint": {
+        "fill-color": "#d7d1c9",
+        "fill-outline-color": "#c5bdb3"
       }
     },
     {

@@ -1,30 +1,41 @@
 import { addressTile, cachedAddresses, tilePoint } from './travel-cache.js'
+import { contains, placeNumbers } from './footprints.js'
 import { distance } from './projection.js'
 
-const suffixes = {
-  street: 'st',
-  avenue: 'ave',
-  road: 'rd',
-  drive: 'dr',
-  boulevard: 'blvd',
-  lane: 'ln',
-  court: 'ct',
-  place: 'pl',
-  circle: 'cir',
-  terrace: 'ter',
-  highway: 'hwy',
-  parkway: 'pkwy',
-  trail: 'trl',
-  square: 'sq',
-  north: 'n',
-  south: 's',
-  east: 'e',
-  west: 'w',
-  northwest: 'nw',
-  northeast: 'ne',
-  southwest: 'sw',
-  southeast: 'se',
+let vocabulary
+let suffixes = {}
+let states = {}
+async function loadVocabulary() {
+  vocabulary ??= fetch('./address-terms.json')
+    .then((r) => r.json())
+    .then((data) => {
+      suffixes = data.suffixes
+      states = data.states
+    })
+    .catch(() => {
+      vocabulary = null
+    })
+  await vocabulary
 }
+
+function queryWords(text) {
+  const words = text
+    .toLowerCase()
+    .replace(/(\d{5})-\d{4}$/, '$1')
+    .split(/[,\s]+/)
+    .filter(Boolean)
+  const end = words.length - Number(/^\d{5}$/.test(words.at(-1)))
+  for (let n = 3; n >= 1; n--) {
+    if (end < n + 2) continue
+    const state = words.slice(end - n, end).join(' ')
+    if (Object.hasOwn(states, state)) {
+      words.splice(end - n, n, states[state])
+      break
+    }
+  }
+  return tokens(words.join(' '))
+}
+
 const tokens = (text) =>
   (text.toLowerCase().match(/[\p{L}\d]+/gu) || []).map((w) =>
     Object.hasOwn(suffixes, w) ? suffixes[w] : w,
@@ -57,7 +68,8 @@ export async function addressSuggestions(query, current) {
   // Don't read every matching IndexedDB bucket for each intermediate keystroke.
   await new Promise((resolve) => setTimeout(resolve, 180))
   if (!current()) return []
-  const terms = tokens(query)
+  await loadVocabulary()
+  const terms = queryWords(query)
   const saved = (await cachedAddresses(query).catch(() => [])).filter(([label, detail]) => {
     const words = tokens(label + ' ' + detail)
     return (
@@ -85,32 +97,74 @@ export async function addressSuggestions(query, current) {
 }
 
 const collection = (features) => ({ type: 'FeatureCollection', features })
-function inside([x, y], ring) {
-  let odd = false
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [a, b] = ring[i],
-      [c, d] = ring[j]
-    if (b > y !== d > y && x < ((c - a) * (y - b)) / (d - b) + a) odd = !odd
+const numberText = ([name, detail]) =>
+  (detail?.startsWith('Estimated') ? '~' : '') + name.split(' ')[0]
+// Keep OSM-only numbers, but do not draw the same number again at a
+// slightly different position. OSM labels alone have no routable street.
+function addMapNumbers(items, numbers, bounds) {
+  const known = new Map()
+  function remember(number, point) {
+    if (!known.has(number)) known.set(number, [])
+    known.get(number).push(point)
   }
-  return odd
+  for (const { row, point } of items) {
+    const number = row[0].split(' ')[0]
+    remember(number, point)
+    remember(number, row[2])
+  }
+  for (const { geometry, properties } of numbers) {
+    const number = String(properties.housenumber ?? '')
+    if (!number) continue
+    const points =
+      geometry.type === 'Point'
+        ? [geometry.coordinates]
+        : geometry.type === 'MultiPoint'
+          ? geometry.coordinates
+          : []
+    for (const point of points) {
+      if (!bounds.contains(point) || known.get(number)?.some((p) => distance(point, p) < 16))
+        continue
+      remember(number, point)
+      items.push({ row: [number], point })
+    }
+  }
 }
 
-function contains(point, polygon) {
-  return inside(point, polygon[0]) && !polygon.slice(1).some((hole) => inside(point, hole))
-}
-
-// Render nearby address tiles only. MapLibre handles collisions with roads,
-// POIs and existing OSM house numbers on its own symbol placement pass.
 export class AddressLayer {
   tiles = new Map()
-  constructor(map) {
+  items = []
+  constructor(map, redrawPins) {
+    this.redrawPins = redrawPins
     this.map = map
     map.on('moveend', () => this.refresh())
-    map.on('idle', () => this.highlight())
+    // Basemap tiles and address tiles can finish in either order. Ignore
+    // events from our own GeoJSON updates to avoid a render loop.
+    map.on('sourcedata', (event) => {
+      if (
+        ['streets', 'footprints'].includes(event.sourceId) &&
+        (event.tile || event.sourceDataType === 'content') &&
+        map.getZoom() >= 16
+      )
+        this.pendingBuildings = true
+    })
+    map.on('idle', () => {
+      if (this.pendingBuildings) {
+        this.pendingBuildings = false
+        this.render()
+      } else this.highlight()
+    })
+  }
+  get displayDestination() {
+    const dest = this.destination
+    if (!dest || this.map.getZoom() < 16) return dest
+    return (
+      this.items.find(({ row }) => row[2][0] === dest[0] && row[2][1] === dest[1])?.point ?? dest
+    )
   }
   install() {
     const map = this.map
     this.tiles.clear()
+    this.items = []
     this.drawn = null
     this.highlighted = null
     map.addSource('address-points', { type: 'geojson', data: collection([]) })
@@ -137,6 +191,7 @@ export class AddressLayer {
       },
       'sites',
     )
+    map.setLayoutProperty('numbers', 'visibility', 'none')
     this.refresh()
   }
   refresh() {
@@ -150,7 +205,8 @@ export class AddressLayer {
       for (let x = Math.floor(west); x <= east; x++)
         for (let y = Math.floor(north); y <= south; y++) {
           const key = x + '/' + y
-          if (this.tiles.has(key)) want.set(key, this.tiles.get(key))
+          const prior = this.tiles.get(key)
+          if (prior && (!prior.retry || prior.retry > Date.now())) want.set(key, prior)
           else {
             const item = { rows: [] }
             want.set(key, item)
@@ -158,6 +214,7 @@ export class AddressLayer {
               .then((rows) => {
                 if (this.tiles.get(key) !== item) return
                 item.rows = rows
+                if (!rows.length) item.retry = Date.now() + 3600000
                 this.render()
               })
               .catch(() => {
@@ -181,7 +238,10 @@ export class AddressLayer {
   render() {
     cancelAnimationFrame(this.frame)
     this.frame = requestAnimationFrame(() => {
-      const features = []
+      const map = this.map
+      const source = map.getSource('address-points')
+      if (!source) return
+      const rows = []
       // A downtown tile can have thousands of points. Send only a padded
       // viewport to the renderer and reuse it between small GPS movements.
       const view = this.map.getBounds()
@@ -191,22 +251,46 @@ export class AddressLayer {
         [view.getWest() - dx, view.getSouth() - dy],
         [view.getEast() + dx, view.getNorth() + dy],
       )
-      for (const { rows } of this.tiles.values())
-        for (const [label, , point] of rows) {
-          if (!this.drawn.contains(point)) continue
-          features.push({
+      for (const tile of this.tiles.values())
+        for (const row of tile.rows) if (this.drawn.contains(row[2])) rows.push(row)
+      const before = this.displayDestination
+      const width = map.getCanvas().clientWidth,
+        height = map.getCanvas().clientHeight
+      const buildings = rows.length
+        ? map.queryRenderedFeatures(
+            [
+              [-width / 2, -height / 2],
+              [width * 1.5, height * 1.5],
+            ],
+            { layers: ['buildings', 'extra-buildings'] },
+          )
+        : []
+      this.items = placeNumbers(rows, buildings, map.getCenter().toArray())
+      if (before && distance(before, this.displayDestination) > 0.1) this.redrawPins()
+      const labels = this.items.slice()
+      if (map.getZoom() >= 16)
+        addMapNumbers(
+          labels,
+          map.querySourceFeatures('streets', { sourceLayer: 'housenumber' }),
+          this.drawn,
+        )
+      source.setData(
+        collection(
+          labels.map(({ row, point }, index) => ({
             type: 'Feature',
-            properties: { housenumber: label.split(' ')[0] },
+            properties: { housenumber: numberText(row), index },
             geometry: { type: 'Point', coordinates: point },
-          })
-        }
-      this.map.getSource('address-points')?.setData(collection(features))
+          })),
+        ),
+      )
     })
   }
   building(screen) {
     const point = this.map.unproject(screen).toArray()
     // A single vector feature can contain a whole block of separate houses.
-    for (const { geometry } of this.map.queryRenderedFeatures(screen, { layers: ['buildings'] })) {
+    for (const { geometry } of this.map.queryRenderedFeatures(screen, {
+      layers: ['buildings', 'extra-buildings'],
+    })) {
       const parts = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates
       const coordinates = parts.find((part) => contains(point, part))
       if (coordinates) return { type: 'Polygon', coordinates }
@@ -214,15 +298,22 @@ export class AddressLayer {
   }
   pick(x, y) {
     if (this.map.getZoom() < 16 || !this.map.getLayer('buildings')) return
+    const [symbol] = this.map.queryRenderedFeatures([x, y], { layers: ['address-labels'] })
+    const direct = symbol && this.items[symbol.properties.index]
     const point = this.map.unproject([x, y]).toArray()
+    if (
+      direct &&
+      numberText(direct.row) === symbol.properties.housenumber &&
+      distance(direct.point, point) < 20
+    )
+      return [direct.row]
     const building = this.building([x, y])
     const matches = []
-    for (const { rows } of this.tiles.values())
-      for (const row of rows) {
-        const d = distance(row[2], point)
-        if (d > 130) continue
-        if (building ? contains(row[2], building.coordinates) : d < 9) matches.push([d, row])
-      }
+    for (const item of this.items) {
+      const d = distance(item.point, point)
+      if (d > 130) continue
+      if (building ? contains(item.point, building.coordinates) : d < 9) matches.push([d, item.row])
+    }
     return matches.sort((a, b) => a[0] - b[0]).map((pair) => pair[1])
   }
   highlight() {
@@ -230,7 +321,7 @@ export class AddressLayer {
     if (!source) return
     const geometry =
       this.destination && this.map.getZoom() >= 16
-        ? this.building(this.map.project(this.destination))
+        ? this.building(this.map.project(this.displayDestination))
         : null
     const next = JSON.stringify(geometry ?? null)
     if (this.highlighted === next) return

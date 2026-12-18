@@ -9,8 +9,14 @@ import subprocess
 from time import sleep
 from urllib.parse import urlencode
 from urllib.request import urlopen
+from urllib.error import URLError
 
 LAYERS = {
+    "forsyth": (
+        "https://geo.forsythco.com/gis/rest/services/Public/Site_Addresses/FeatureServer/2",
+        "PREADDRNUM,ADDRNUM,ADDRNUMSUF,FULLNAME,MUNICIPALITY,ZIPCODE",
+        "GIS Department, Forsyth County, Georgia · Current site addresses",
+    ),
     "nad": (
         "https://services.arcgis.com/xOi1kZaI0eWDREZv/ArcGIS/rest/services/Address_Points_from_National_Address_Database_view/FeatureServer/0",
         "AddNo_Full,Add_Number,StNam_Full,Post_City,Inc_Muni,State,Zip_Code",
@@ -52,23 +58,30 @@ LAYERS = {
         "Oklahoma County Assessor · Public parcels",
     ),
 }
-STATES = {"honolulu": "HI", "hughes": "SD", "nh": "NH", "ingham": "MI",
+STATES = {"forsyth": "GA", "honolulu": "HI", "hughes": "SD", "nh": "NH", "ingham": "MI",
           "dauphin": "PA", "oklahoma": "OK", "fulton": "GA"}
 PARCELS = {"nh", "ingham", "dauphin", "oklahoma"}
 
 
-def arcgis(layer, bounds):
+def arcgis(layer, bounds, offset=0):
     url, fields, _ = LAYERS[layer]
     params = dict(f="json", outSR=4326, inSR=4326, geometry=",".join(map(str, bounds)),
                   geometryType="esriGeometryEnvelope", spatialRel="esriSpatialRelIntersects",
-                  where="Status='Active'" if layer == "fulton" else "1=1",
+                  where={"fulton": "Status='Active'", "forsyth": "STATUS='Current'"}.get(layer, "1=1"),
                   orderByFields="FID" if layer in {"ingham", "dauphin"} else "OBJECTID",
-                  outFields=fields, resultRecordCount=1000, resultOffset=0)
+                  outFields=fields, resultRecordCount=1000, resultOffset=offset)
     if layer in PARCELS - {"nh"}:
         params.update(returnCentroid="true", returnGeometry="false")
     while True:
-        with urlopen(url + "/query?" + urlencode(params), timeout=45) as response:
-            data = json.load(response)
+        for attempt in range(4):
+            try:
+                with urlopen(url + "/query?" + urlencode(params), timeout=25) as response:
+                    data = json.load(response)
+                break
+            except (URLError, TimeoutError, ConnectionError):
+                if attempt == 3:
+                    raise
+                sleep(2 ** attempt)
         if "error" in data:
             raise ValueError(data["error"])
         for feature in data["features"]:
@@ -77,7 +90,9 @@ def arcgis(layer, bounds):
                 yield feature["attributes"] | {"lon": point["x"], "lat": point["y"]}
         if not data.get("exceededTransferLimit"):
             break
-        params["resultOffset"] += params["resultRecordCount"]
+        if not data["features"]:
+            raise ValueError("GIS server returned an empty page before the end of the layer")
+        params["resultOffset"] += len(data["features"])
         sleep(0.5)
 
 
@@ -110,8 +125,10 @@ def address(row, source, layer):
                      if fields.get(k) and fields[k].lower() != "not stated"), "")
 
     number = first("number", "addno_full", "add_number", "full_number", "stnumber", "str_num", "house_numb")
-    street = first("street", "stnam_full", "streetname")
-    city = first("city", "post_city", "post_comm", "inc_muni", "town", "locationcity")
+    if layer == "forsyth":
+        number = first("preaddrnum") + first("addrnum") + first("addrnumsuf")
+    street = first("street", "stnam_full", "streetname", "fullname")
+    city = first("city", "post_city", "post_comm", "inc_muni", "town", "locationcity", "municipality")
     if not street and first("st_name"):
         street = " ".join(filter(None, map(first, (
             "st_premod", "st_predir", "st_pretyp", "st_presep", "st_name",
@@ -134,7 +151,7 @@ def address(row, source, layer):
         street = " ".join(p for p in parts if p and p != "0")
     return dict(number=number, street=street, city=city, parcel=layer in PARCELS,
                 state=STATES.get(layer, first("state")),
-                zip=first("zip", "zip_code", "post_code"), source=source,
+                zip=first("zip", "zip_code", "post_code", "zipcode"), source=source,
                 point=[float(first("lon", "longitude")), float(first("lat", "latitude"))])
 
 
@@ -144,13 +161,14 @@ def main():
     parser.add_argument("--bounds", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"))
     parser.add_argument("--credit", help="Dataset name, publisher, version and license for a local file")
     parser.add_argument("--layer", help="Read a named local GIS point layer instead of CSV")
+    parser.add_argument("--offset", type=int, default=0, help="Resume a paginated live layer at this record")
     parser.add_argument("--exe", type=Path, default=Path("target/release", "pilo.exe" if os.name == "nt" else "pilo"))
     args = parser.parse_args()
     if args.input in LAYERS:
         if not args.bounds:
             parser.error("--bounds is required for a live layer")
         source = LAYERS[args.input][2]
-        rows = arcgis(args.input, args.bounds)
+        rows = arcgis(args.input, args.bounds, args.offset)
     elif args.layer:
         if not args.credit or not args.bounds:
             parser.error("--credit and --bounds are required for a local point layer")

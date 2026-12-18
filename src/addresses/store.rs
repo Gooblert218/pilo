@@ -36,6 +36,13 @@ pub fn init() -> Result<(), Box<dyn std::error::Error>> {
         END;
     ",
     )?;
+    // Old versions considered missing address tiles fresh for two weeks.
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))? == 0 {
+        db.execute_batch("BEGIN IMMEDIATE;
+            UPDATE tiles SET updated=0 WHERE (SELECT count(*) FROM addresses a WHERE a.tile=tiles.tile)<256;
+            PRAGMA user_version=1;
+            COMMIT;")?;
+    }
     Ok(())
 }
 
@@ -142,9 +149,9 @@ fn deduplicate(hits: Vec<Hit>) -> Vec<Hit> {
 
 pub(super) fn read(tile: Tile) -> rusqlite::Result<(Option<bool>, Vec<Hit>)> {
     let db = open()?;
-    let fresh = db
+    let age: Option<i64> = db
         .query_row(
-            "SELECT updated>unixepoch()-1209600 FROM tiles WHERE tile=?",
+            "SELECT unixepoch()-updated FROM tiles WHERE tile=?",
             [tile.id()],
             |r| r.get(0),
         )
@@ -156,18 +163,34 @@ pub(super) fn read(tile: Tile) -> rusqlite::Result<(Option<bool>, Vec<Hit>)> {
     )?;
     let rows = stmt
         .query_map([tile.id()], result)?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let fresh = age.map(|seconds| seconds < if rows.is_empty() { 3600 } else { 14 * 86400 });
     Ok((fresh, deduplicate(rows)))
 }
 
 pub(super) fn find(query: &str) -> rusqlite::Result<Vec<Hit>> {
-    let normalized = normalize(query);
+    let normalized = super::query_terms(query);
     let words: Vec<_> = normalized.split_whitespace().take(16).collect();
     if words.is_empty() {
         return Ok(vec![]);
     }
-    // Only alphanumeric tokens from normalize enter the FTS expression.
-    let pattern = format!("{}*", words.join(" "));
+    // Match previous indexes that kept some suffixes expanded. Only normalized
+    // alphanumeric tokens and the bundled vocabulary enter the FTS expression.
+    let pattern = words
+        .iter()
+        .enumerate()
+        .map(|(i, word)| {
+            let prefix = if i + 1 == words.len() { "*" } else { "" };
+            let mut variants = vec![format!("{word}{prefix}")];
+            for (long, short) in &super::WORDS.suffixes {
+                if short == word {
+                    variants.push(long.clone())
+                }
+            }
+            format!("({})", variants.join(" OR "))
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
     let db = open()?;
     let mut stmt = db.prepare(
         "SELECT name,detail,lon,lat FROM terms

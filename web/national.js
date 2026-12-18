@@ -21,8 +21,11 @@ export async function online(body) {
     lastRoute = { key, result }
     return result
   }
-  if (responses.size >= 10) responses.delete(responses.keys().next().value)
-  responses.set(key, result)
+  // Numbered results can change as new address tiles arrive.
+  if (result.length && !/^\d/.test(body.query)) {
+    if (responses.size >= 10) responses.delete(responses.keys().next().value)
+    responses.set(key, result)
+  }
   return result
 }
 
@@ -70,7 +73,7 @@ export class NationalMap extends MapOverlay {
       attributionControl: false,
     })
     this.gl.touchZoomRotate.disableRotation()
-    this.addresses = new AddressLayer(this.gl)
+    this.addresses = new AddressLayer(this.gl, () => this.drawPins())
     this.gl.on('click', ({ point }) => {
       if (!container.onclick && !this.position)
         this.onAddress?.(this.addresses.pick(point.x, point.y))

@@ -27,11 +27,13 @@ Share a link with someone who can access the same Pilo server, or export a GPX t
 
 Enter a house number and street, then add the city, state or ZIP to narrow the results. Typing searches saved address tiles, stops, local packs and the Pilo server's address index. Submit the search to look beyond the indexed area. The result list keeps local matches. **Estimated** identifies a location interpolated along a street or derived from a parcel. A mapped point may still be some distance from the driveway, entrance or legal access road. Multiple units at one street address share a label.
 
-The server reads [Overture Maps addresses](https://docs.overturemaps.org/guides/addresses/) on demand for US areas, including Alaska and Hawaii. It retrieves individual [PMTiles](https://docs.overturemaps.org/examples/overture-tiles/) sections, indexes them in SQLite and reuses them for future searches. An empty section is possible. The server can also ingest [USDOT National Address Database](https://www.transportation.gov/gis/national-address-database) and local GIS records. See the [address data guide](data/addresses.md) for imports, attribution and refresh behavior.
+The server reads [Overture Maps addresses](https://docs.overturemaps.org/guides/addresses/) on demand for US areas, including Alaska and Hawaii. It retrieves individual [PMTiles](https://docs.overturemaps.org/examples/overture-tiles/) sections, indexes them in SQLite and reuses them for future searches. Where coverage is sparse, the server can query regional GIS services for a small area. Availability varies by provider. A tilde before a number marks a parcel estimate. The server can also ingest [USDOT National Address Database](https://www.transportation.gov/gis/national-address-database) and local GIS records. See the [address data guide](data/addresses.md) for imports, attribution and refresh behavior.
+
+Building outlines are independent of address points. At zoom 15 and above Pilo adds [Overture footprints](https://docs.overturemaps.org/guides/buildings/) from sources other than OpenStreetMap below the existing buildings. On the web, Pilo positions a number inside its containing footprint when the match is clear. If the house is missing or two buildings overlap, the label stays at the recorded point. Choosing a label always uses the original address for routing.
 
 ## Saved trips and connectivity
 
-The web app saves stops, the selected path, arrival indices and turns in IndexedDB. Pilo fetches up to two tiles at a time in the background, prioritizing the start. It interpolates between vertices, covers a margin around the car and reuses tiles across trips. Street tiles take priority, followed by address data at stops and along the route. The same address buckets serve map labels and offline search. An area can be saved even where the source has no house numbers.
+The web app saves stops, the selected path, arrival indices and turns in IndexedDB. Pilo fetches up to two tiles at a time in the background, prioritizing the start. It interpolates between vertices, covers a margin around the car and reuses tiles across trips. Street tiles take priority, followed by addresses and supplemental building outlines at stops and along the route. The same address buckets serve map labels and offline search. An area can be saved even where the source has no house numbers.
 
 - **Map saved offline** means Pilo saved the planned street-level strip and common label glyphs. The overview, other zoom levels and side trips can require additional tiles. The service worker stores the app shell for subsequent offline launches on the same origin.
 - **Partial map** means some map detail is missing. A dropped connection, long trip, provider limit or storage pressure can cause this. The path and instructions are stored separately. Reopen a saved trip while connected to fill missing tiles. Pilo also retries interrupted downloads after reconnection.
@@ -44,7 +46,7 @@ Pilo checks installed routing packs on startup, hourly and after reconnecting. I
 
 ## Online services and privacy
 
-Numbered address suggestions can send partial text to your Pilo server. The suggestion endpoint only searches its local index. Submitted numbered searches can also reach the [US Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html). Pilo uses the returned location to look for a nearby matching point. An interpolated street range alone never supplies house labels. Retrieving address tiles from Overture can reveal the area in view or along a route. The shared server index contains locations from fetched tiles and explicit imports and persists after a phone clears its own saved data.
+Numbered address suggestions can send partial text to your Pilo server. The suggestion endpoint only searches its local index. Submitted numbered searches can also reach the [US Census Geocoder](https://geocoding.geo.census.gov/geocoder/Geocoding_Services_API.html). Pilo uses the returned location to look for a nearby matching point. An interpolated street range alone never supplies house labels. Overture tile requests and regional GIS bounding boxes can reveal the area in view or along a route. GIS tile requests contain no typed search text. The shared server index contains locations from fetched tiles and explicit imports and persists after a phone clears its own saved data.
 
 Pilo serves a local style. Its Rust server retrieves [OpenFreeMap](https://openfreemap.org/) tiles and font ranges for the areas you view or save. Tile requests can reveal the route area. Background downloads stop at conservative thresholds below the [provider limits](https://openfreemap.org/tos/). The server identifies Pilo and limits concurrent tile and font requests to four.
 
@@ -107,6 +109,7 @@ cargo build --release --locked
 python tests/community.py
 python tests/national.py
 python tests/addresses.py
+node --test tests/footprints.mjs
 ```
 
 The API tests start temporary loopback servers with isolated databases. The national test uses local upstream fixtures. With Python Playwright, Chromium and Pilo running on port 4317, run the following.

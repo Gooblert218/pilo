@@ -75,6 +75,7 @@ with sync_playwright() as driver:
         return {keys:item.assets, ready:(await cache.inventory()).rows[0].ready}
     }""")
     assert coverage["ready"] and {"/" + key for key in coverage["keys"]} <= set(tiles), (coverage, tiles)
+    assert any(key.startswith("tiles/buildings/") for key in coverage["keys"])
     before = len(tiles)
     page.evaluate("""async keys => {
         const cache = await import(new URL('travel-cache.js',document.baseURI))

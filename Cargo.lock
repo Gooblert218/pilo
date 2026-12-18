@@ -905,6 +905,7 @@ dependencies = [
  "mime_guess",
  "mvt-reader",
  "pmtiles",
+ "prost",
  "rand_core",
  "reqwest",
  "rusqlite",

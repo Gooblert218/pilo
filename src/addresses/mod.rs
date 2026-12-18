@@ -1,5 +1,6 @@
 //! US address points are independent of both the road graph and basemap.
 mod overture;
+mod regional;
 mod store;
 
 use axum::{Json, extract::Path, http::StatusCode};
@@ -20,7 +21,7 @@ const DOWN: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 static SLOTS: Semaphore = Semaphore::const_new(3);
 static LOCKS: [Mutex<()>; 32] = [const { Mutex::const_new(()) }; 32];
 
-fn http() -> &'static Client {
+pub(crate) fn http() -> &'static Client {
     static HTTP: LazyLock<Client> = LazyLock::new(|| {
         Client::builder()
             .user_agent("PiloNavigation/0.4 (https://github.com/Gooblert218/pilo)")
@@ -32,7 +33,7 @@ fn http() -> &'static Client {
 }
 
 #[derive(Clone, Copy)]
-struct Tile(u32, u32);
+pub(crate) struct Tile(pub u32, pub u32);
 impl Tile {
     fn id(self) -> u32 {
         self.0 * 16384 + self.1
@@ -43,7 +44,7 @@ impl Tile {
             ((1. - lat.to_radians().tan().asinh() / PI) * SIDE / 2.) as u32,
         )
     }
-    fn point(self, u: f64, v: f64) -> Point {
+    pub(crate) fn point(self, u: f64, v: f64) -> Point {
         [
             (self.0 as f64 + u) / SIDE * 360. - 180.,
             (PI * (1. - 2. * (self.1 as f64 + v) / SIDE))
@@ -127,37 +128,50 @@ fn display(text: &str) -> String {
         .join(" ")
 }
 
+#[derive(Deserialize)]
+struct Vocabulary {
+    suffixes: std::collections::HashMap<String, String>,
+    states: std::collections::HashMap<String, String>,
+}
+
+static WORDS: LazyLock<Vocabulary> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../web/address-terms.json"))
+        .expect("US address vocabulary")
+});
+
 fn normalize(text: &str) -> String {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
-        .map(|s| match s {
-            "street" => "st",
-            "avenue" => "ave",
-            "road" => "rd",
-            "drive" => "dr",
-            "boulevard" => "blvd",
-            "lane" => "ln",
-            "circle" => "cir",
-            "court" => "ct",
-            "place" => "pl",
-            "terrace" => "ter",
-            "parkway" => "pkwy",
-            "highway" => "hwy",
-            "trail" => "trl",
-            "square" => "sq",
-            "north" => "n",
-            "south" => "s",
-            "east" => "e",
-            "west" => "w",
-            "northwest" => "nw",
-            "northeast" => "ne",
-            "southwest" => "sw",
-            "southeast" => "se",
-            _ => s,
-        })
+        .map(|s| WORDS.suffixes.get(s).map_or(s, String::as_str))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+// Recognize a state name only at the end of a query, before an optional ZIP.
+// A street such as Georgia Avenue keeps its original name.
+fn query_terms(query: &str) -> String {
+    let mut words: Vec<_> = query
+        .split_whitespace()
+        .map(|w| w.trim_matches(',').to_lowercase())
+        .collect();
+    let mut end = words.len();
+    if let Some(last) = words.last_mut() {
+        let zip = last.split('-').next().unwrap_or_default();
+        if zip.len() == 5 && zip.bytes().all(|b| b.is_ascii_digit()) {
+            *last = zip.to_owned();
+            end -= 1;
+        }
+    }
+    for n in (1..=3).rev() {
+        if end >= n + 2
+            && let Some(short) = WORDS.states.get(&words[end - n..end].join(" "))
+        {
+            words.splice(end - n..end, [short.clone()]);
+            break;
+        }
+    }
+    normalize(&words.join(" "))
 }
 
 async fn load(tile: Tile) -> Result<Vec<Hit>, StatusCode> {
@@ -166,24 +180,91 @@ async fn load(tile: Tile) -> Result<Vec<Hit>, StatusCode> {
         .await
         .map_err(|_| DOWN)?
         .map_err(|_| DOWN)?;
-    if fresh == Some(true) || std::env::var("PILO_OVERTURE").as_deref() == Ok("off") {
+    let local_only = std::env::var("PILO_OVERTURE").as_deref() == Ok("off");
+    if fresh == Some(true) || local_only {
         return Ok(prior);
     }
     let _slot = SLOTS.acquire().await.map_err(|_| DOWN)?;
-    match overture::fetch(tile).await {
-        Ok(rows) => spawn_blocking(move || {
-            store::replace(tile, &rows)?;
-            store::read(tile).map(|(_, rows)| rows)
-        })
-        .await
-        .map_err(|_| DOWN)?
-        .map_err(|_| DOWN),
-        Err(_) if fresh.is_some() || !prior.is_empty() => Ok(prior),
+    let mut rows = match overture::fetch(tile).await {
+        Ok(rows) => rows,
+        Err(_) if !prior.is_empty() => return Ok(prior),
         Err(error) => {
             eprintln!("Address source unavailable: {error}");
-            Err(DOWN)
+            let fallback = regional::fetch(tile).await;
+            if fallback.is_empty() {
+                return Err(DOWN);
+            }
+            return persist(tile, fallback).await;
         }
+    };
+    if rows.len() < 256 && (prior.len() < 256 || fresh.is_some()) {
+        let extra = regional::fetch(tile).await;
+        // Never discard previously indexed addresses when a supplemental
+        // service goes offline or is disabled after seeding the index.
+        if extra.is_empty() && fresh.is_some() && rows.len() < prior.len() {
+            return Ok(prior);
+        }
+        rows.extend(extra);
     }
+    persist(tile, rows).await
+}
+
+/// Warm a small service area once. Imports from downloaded files are more
+/// appropriate than paging through public APIs for entire states.
+pub async fn cache_area() -> Result<(), Box<dyn std::error::Error>> {
+    let args = std::env::args()
+        .skip(2)
+        .map(|v| v.parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()?;
+    let &[west, south, east, north] = args.as_slice() else {
+        return Err("Usage: pilo cache-addresses WEST SOUTH EAST NORTH".into());
+    };
+    if !(west < east
+        && south < north
+        && crate::national::us_extent([west, south])
+        && crate::national::us_extent([east, north])
+        && east < 180.)
+    {
+        return Err("Expected a US bounding box in longitude, latitude order".into());
+    }
+    let Tile(left, top) = Tile::at([west, north]);
+    let Tile(right, bottom) = Tile::at([east, south]);
+    let total = (right - left + 1) * (bottom - top + 1);
+    if total > 256 {
+        return Err("For more than 256 tiles, use a bulk address import or smaller bounds".into());
+    }
+    init()?;
+    let mut failed = 0;
+    let mut count = 0;
+    for x in left..=right {
+        for y in top..=bottom {
+            match load(Tile(x, y)).await {
+                Ok(rows) => count += rows.len(),
+                Err(_) => {
+                    failed += 1;
+                    eprintln!("Unavailable tile {x}/{y}");
+                }
+            }
+        }
+        println!(
+            "{} of {total} tiles checked, {count} indexed records, {failed} failed.",
+            (x - left + 1) * (bottom - top + 1)
+        );
+    }
+    if failed > 0 {
+        return Err("Repeat the same command to retry missing tiles".into());
+    }
+    Ok(())
+}
+
+async fn persist(tile: Tile, rows: Vec<Address>) -> Result<Vec<Hit>, StatusCode> {
+    spawn_blocking(move || {
+        store::replace(tile, &rows)?;
+        store::read(tile).map(|(_, rows)| rows)
+    })
+    .await
+    .map_err(|_| DOWN)?
+    .map_err(|_| DOWN)
 }
 
 pub async fn tile(Path((x, y)): Path<(u32, u32)>) -> Result<Json<Vec<Hit>>, StatusCode> {

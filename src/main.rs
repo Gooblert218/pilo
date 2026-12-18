@@ -1,4 +1,6 @@
 mod addresses;
+mod archives;
+mod buildings;
 mod catalog;
 mod community;
 mod national;
@@ -50,6 +52,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("import-addresses") {
         return addresses::import();
     }
+    if std::env::args().nth(1).as_deref() == Some("cache-addresses") {
+        return addresses::cache_area().await;
+    }
     if let Err(error) = addresses::init() {
         eprintln!("Optional address database unavailable: {error}");
     }
@@ -68,6 +73,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = app
         .route("/tiles/{z}/{x}/{y}", get(tiles::tile))
+        .route(
+            "/tiles/buildings/{x}/{y}",
+            get(buildings::tile).layer(tower_http::compression::CompressionLayer::new()),
+        )
         .route(
             "/addresses/{x}/{y}",
             get(addresses::tile).layer(tower_http::compression::CompressionLayer::new()),

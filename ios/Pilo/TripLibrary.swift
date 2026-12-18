@@ -93,7 +93,10 @@ actor TripLibrary {
         let addresses = paths.filter { $0.hasPrefix("tiles/14/") }.map {
             $0.replacingOccurrences(of: "tiles/14/", with: "addresses/")
         }
-        return paths + addresses
+        let buildings = addresses.map {
+            $0.replacingOccurrences(of: "addresses/", with: "tiles/buildings/")
+        }
+        return paths + addresses + buildings
     }
 
     // Only read address buckets from routes on this phone. No network activity
@@ -123,6 +126,21 @@ actor TripLibrary {
         return matches
     }
 
+    private func cachedTile(_ request: URLRequest) -> CachedURLResponse? {
+        guard let hit = tiles.cachedResponse(for: request) else { return nil }
+        if request.url?.path.contains("/addresses/") == true && hit.data == Data("[]".utf8) {
+            let saved = hit.userInfo?["saved"] as? Date ?? .distantPast
+            if saved.timeIntervalSinceNow < -3600 { return nil }
+        }
+        return hit
+    }
+
+    private func saveTile(_ data: Data, response: URLResponse, request: URLRequest) {
+        let cached = CachedURLResponse(response: response, data: data,
+                                       userInfo: ["saved": Date()], storagePolicy: .allowed)
+        tiles.storeCachedResponse(cached, for: request)
+    }
+
     func addresses(_ paths: [String], server: String, save: Bool) async throws -> [Place] {
         guard let base = Region.serverURL(server) else { return [] }
         var places = [Place]()
@@ -131,14 +149,14 @@ actor TripLibrary {
             try Task.checkCancellation()
             let request = URLRequest(url: base.appendingPathComponent(path), timeoutInterval: 12)
             let body: Data
-            if let hit = tiles.cachedResponse(for: request) {
+            if let hit = cachedTile(request) {
                 body = hit.data
             } else {
                 guard let (data, response) = try? await network.data(for: request),
                       (response as? HTTPURLResponse)?.statusCode == 200 else { continue }
                 body = data
                 if save && token == revision && !Task.isCancelled {
-                    tiles.storeCachedResponse(CachedURLResponse(response: response, data: body), for: request)
+                    saveTile(body, response: response, request: request)
                 }
             }
             places += try JSONDecoder().decode([Place].self, from: body).filter { $0.isSet }
@@ -160,7 +178,7 @@ actor TripLibrary {
             else { return "Route saved · Partial map" }
             let request = URLRequest(url: url, timeoutInterval: 12)
             let data: Data
-            if let hit = tiles.cachedResponse(for: request) {
+            if let hit = cachedTile(request) {
                 data = hit.data
             } else {
                 let (body, response) = try await network.data(for: request)
@@ -168,7 +186,7 @@ actor TripLibrary {
                 guard token == revision, (response as? HTTPURLResponse)?.statusCode == 200
                 else { return "Route saved · Partial map" }
                 bytes += body.count
-                tiles.storeCachedResponse(CachedURLResponse(response: response, data: body), for: request)
+                saveTile(body, response: response, request: request)
                 data = body
             }
             if path.hasPrefix("addresses/") { continue }
