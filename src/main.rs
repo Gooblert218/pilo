@@ -1,6 +1,7 @@
 mod catalog;
 mod community;
 mod national;
+mod tiles;
 use axum::{
     Json, Router,
     extract::State,
@@ -58,6 +59,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         app = app.route_service(&format!("/packs/{id}"), ServeFile::new(path));
     }
     let app = app
+        .route("/tiles/{z}/{x}/{y}", get(tiles::tile))
+        .route("/glyphs/{range}", get(tiles::glyphs))
         .route("/national", post(national::national))
         .route("/community", post(community::community))
         .route("/versions", get(move || async move { Json(versions) }))

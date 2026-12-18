@@ -1,12 +1,13 @@
 import SwiftUI
 import CoreLocation
+import MapLibre
 
 @main
 struct PiloApp: App {
     var body: some Scene {
         WindowGroup {
-            if let pack = Region.packs.first {
-                TripView(initial: pack)
+            if !Region.packs.isEmpty {
+                TripView()
             } else {
                 ContentUnavailableView("Offline maps unavailable", systemImage: "map",
                     description: Text("Reinstall Pilo with its bundled maps."))
@@ -19,7 +20,12 @@ private struct Editing: Identifiable { let id: Int }
 
 struct TripView: View {
     @State private var stops = [Place(placeholder: "Starting point"), Place(placeholder: "Destination")]
-    @State private var region: Region
+    private var region: Region { Region.covering(stops) }
+    @State private var history: [SavedTrip] = []
+    @State private var mapStatus = ""
+    @State private var restored = false
+    @State private var confirmClear = false
+    @AppStorage("saveTrips") private var saveTrips = true
     @AppStorage("piloServer") private var server = ""
     @State private var showServer = false
     @State private var submittedServer = ""
@@ -42,10 +48,6 @@ struct TripView: View {
     @State private var plannedInputs: [String] = []
     @State private var rerouting: Task<Void, Never>?
 
-    init(initial: Region) {
-        _region = State(initialValue: initial)
-    }
-
     private var route: Route? {
         guard routes.indices.contains(selected), routes[selected].order.count == stops.count else { return nil }
         return routes[selected]
@@ -61,11 +63,11 @@ struct TripView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RouteMap(region: region, route: route, fix: progress.location)
-                .id(region.id)
+            RouteMap(region: region, server: server, route: route, fix: progress.location)
+                .id(server.isEmpty ? region.id : server)
                 .overlay(alignment: .bottomLeading) {
                     HStack {
-                        if region.online {
+                        if !server.isEmpty {
                             Link("OpenFreeMap", destination: URL(string: "https://openfreemap.org/")!)
                             Link("OpenMapTiles", destination: URL(string: "https://openmaptiles.org/")!)
                             Link("Fix the map", destination: URL(string: "https://www.openstreetmap.org/fixthemap")!)
@@ -78,14 +80,17 @@ struct TripView: View {
             HStack {
                 Label("Pilo", systemImage: "location.fill").font(.title.bold())
                 Spacer()
-                Menu(region.title) {
+                Menu("Saved trips") {
+                    ForEach(history) { trip in
+                        Button(trip.stops.map(\.name).joined(separator: " → ")) { restore(trip) }
+                    }
+                    Divider()
+                    Toggle("Save trips automatically", isOn: $saveTrips)
+                    Button("Clear saved trips", role: .destructive) { confirmClear = true }
+                    Button("Pilo server") { submittedServer = server; showServer = true }
                     Button(community.user ?? "Sign in for shared reports") {
                         if reportServer.isEmpty { reportServer = server }
                         showAccount = true
-                    }
-                    Button("United States · Online") { submittedServer = server; showServer = true }
-                    ForEach(Region.packs) { pack in
-                        Button(pack.title) { switchMap(pack) }
                     }
                 }.disabled(progress.tracking)
                 Button(expanded ? "Hide planner" : "Show planner",
@@ -93,6 +98,7 @@ struct TripView: View {
                     expanded.toggle()
                 }.labelStyle(.iconOnly).frame(width: 44, height: 44)
             }.padding(.horizontal)
+            if !mapStatus.isEmpty { Text(mapStatus).font(.caption).foregroundStyle(.secondary) }
             if progress.tracking { fieldControls }
             if expanded {
               ScrollView {
@@ -122,7 +128,7 @@ struct TripView: View {
                     ForEach(routes.indices, id: \.self) { i in
                         Button { selected = i } label: {
                             HStack {
-                                Text(region.online ? (i == 0 ? "Suggested" : "Alternate \(i)") : Priority.allCases[i].name).bold()
+                                Text(restored ? "Saved route" : region.online ? (i == 0 ? "Suggested" : "Alternate \(i)") : Priority.allCases[i].name).bold()
                                 Spacer()
                                 Text(String(format: "%.1f mi", Double(routes[i].meters) / 1609.344))
                                 Text("\(max(1, (routes[i].seconds + 30) / 60)) min").bold()
@@ -139,7 +145,7 @@ struct TripView: View {
                             set: { enabled in
                                 if enabled { avoid.insert(priority) }
                                 else { avoid.remove(priority) }
-                            })).disabled(region.online)
+                            })).disabled(region.online || restored)
                         HStack {
                             if !progress.tracking {
                                 Button("Start navigation") { showGPSNotice = true }
@@ -161,10 +167,42 @@ struct TripView: View {
               }.frame(maxHeight: 365)
             }
         }
-        .alert("US online maps", isPresented: $showServer) {
+        .task { history = await TripLibrary.shared.list() }
+        .task(id: [route?.id.uuidString ?? "", server, String(saveTrips)]) {
+            mapStatus = ""
+            guard saveTrips, let route else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                history = try await TripLibrary.shared.remember(stops, mode: mode, route: route,
+                                                               started: progress.tracking)
+                mapStatus = "Saving map…"
+                let status = try await TripLibrary.shared.cacheMap(route, server: server, bundled: !region.online)
+                if !Task.isCancelled { mapStatus = status }
+            } catch {
+                if !Task.isCancelled { mapStatus = "Offline map incomplete" }
+            }
+        }
+        .confirmationDialog("Clear trips and cached maps?", isPresented: $confirmClear) {
+            Button("Clear", role: .destructive) {
+                Task {
+                    do {
+                        try await TripLibrary.shared.clear()
+                        MLNOfflineStorage.shared.clearAmbientCache { _ in }
+                        history = []
+                        mapStatus = ""
+                    } catch { message = error.localizedDescription }
+                }
+            }
+        }
+        .alert("Pilo server", isPresented: $showServer) {
             TextField("Pilo server URL", text: $submittedServer)
                 .textInputAutocapitalization(.never).keyboardType(.URL)
-            Button("Use online map") { server = submittedServer; switchMap(.usa) }
+            Button("Save") {
+                if Region.serverURL(submittedServer) != nil {
+                    server = submittedServer
+                    message = ""
+                } else { message = "Enter a valid HTTPS server address." }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Enter your HTTPS Pilo server. OpenFreeMap serves tiles. Photon receives searches. FOSSGIS receives stops and routing coordinates and may log them.")
@@ -178,7 +216,20 @@ struct TripView: View {
         .onChange(of: progress.location) { _, fix in
             guard let fix else { return }
             if startFromGPS && !stops.isEmpty {
-                stops[0] = Place(location: [fix.coordinate.longitude, fix.coordinate.latitude])
+                if let route, let origin = route.line.first,
+                   CLLocation(latitude: origin[1], longitude: origin[0]).distance(from: fix) < 40 {
+                    follow(route, at: fix)
+                    if saveTrips {
+                        Task {
+                            if let entries = try? await TripLibrary.shared.remember(stops, mode: mode,
+                                                                                   route: route, started: true) {
+                                history = entries
+                            }
+                        }
+                    }
+                } else {
+                    stops[0] = Place(location: [fix.coordinate.longitude, fix.coordinate.latitude])
+                }
                 startFromGPS = false
             } else if let route { follow(route, at: fix) }
         }
@@ -197,15 +248,15 @@ struct TripView: View {
         .sheet(isPresented: $showAccount) {
             AccountView(community: community, server: $reportServer)
         }
-        .task(id: [region.id, community.user ?? ""]) {
+        .task(id: community.user) {
             while !Task.isCancelled {
                 localReports.removeAll { $0.expires <= Date() }
-                await community.refresh(region: region.id)
+                await community.refresh(region: "usa")
                 try? await Task.sleep(for: .seconds(30))
             }
         }
         .sheet(item: $editing) { field in
-            PlacePicker(region: region, server: server) { place in
+            PlacePicker(region: region, server: server, history: history) { place in
                 if field.id == stops.count { stops.insert(place, at: stops.count - 1) }
                 else { stops[field.id] = place }
                 editing = nil
@@ -214,6 +265,7 @@ struct TripView: View {
         .task(id: inputs) {
             if plannedInputs == inputs && !routes.isEmpty { return }
             if startFromGPS { return }
+            restored = false
             routes = []
             guard stops.allSatisfy(\.isSet) else { message = ""; return }
             message = "Planning…"
@@ -226,7 +278,10 @@ struct TripView: View {
                 routes = result
                 message = ""
             } catch {
-                if !Task.isCancelled { message = error.localizedDescription }
+                if Task.isCancelled { return }
+                if let saved = history.first(where: { $0.matches(stops, mode) }) {
+                    restore(saved)
+                } else { message = error.localizedDescription }
             }
         }
     }
@@ -241,9 +296,10 @@ struct TripView: View {
             defer { if !Task.isCancelled { rerouting = nil } }
             do {
                 let result = try await Planner.shared.routes(revised, mode: mode, avoid: avoid,
-                                                            reports: reports, region: region, server: server)
+                                                            reports: reports, region: Region.covering(revised), server: server)
                 guard !Task.isCancelled, progress.tracking, route?.id == current.id else { return }
-                if region.online { selected = 0 }
+                restored = false
+                if selected >= result.count { selected = 0 }
                 stops = revised
                 plannedInputs = inputs
                 routes = result
@@ -254,15 +310,16 @@ struct TripView: View {
         }
     }
 
-    private func switchMap(_ next: Region) {
-        stops = [Place(placeholder: "Starting point"), Place(placeholder: "Destination")]
+    private func restore(_ trip: SavedTrip) {
+        stops = trip.stops
+        mode = trip.mode
         selected = 0
-        routes.removeAll()
-        localReports.removeAll()
-        reviewed.removeAll()
-        community.resetFeed()
+        restored = true
         avoid.removeAll()
-        region = next
+        plannedInputs = inputs
+        routes = [trip.route]
+        message = "Saved " + trip.used.formatted(date: .abbreviated, time: .omitted)
+        expanded = true
     }
 
     private func reportControls(_ report: RoadReport) -> some View {
@@ -277,7 +334,7 @@ struct TripView: View {
     private func review(_ report: RoadReport, keep: Bool) {
         reviewed.insert(report.id)
         if let id = report.serverID {
-            Task { await community.send(keep ? "confirm" : "clear", fields: ["id": id], region: region.id) }
+            Task { await community.send(keep ? "confirm" : "clear", fields: ["id": id], region: "usa") }
         } else if let i = localReports.firstIndex(where: { $0.id == report.id }) {
             if keep { localReports[i].expires = Date().addingTimeInterval(1800) }
             else { localReports.remove(at: i) }
@@ -287,8 +344,8 @@ struct TripView: View {
     private func reportHere(_ kind: String, fix: CLLocation) {
         let point = [fix.coordinate.longitude, fix.coordinate.latitude]
         if community.user != nil {
-            let fields: [String: Any] = ["region": region.id, "kind": kind, "point": point]
-            Task { await community.send("add", fields: fields, region: region.id) }
+            let fields: [String: Any] = ["region": "usa", "kind": kind, "point": point]
+            Task { await community.send("add", fields: fields, region: "usa") }
         } else {
             localReports.append(RoadReport(kind: kind, point: point))
         }
@@ -334,6 +391,7 @@ struct TripView: View {
 private struct PlacePicker: View {
     let region: Region
     let server: String
+    let history: [SavedTrip]
     let choose: (Place) -> Void
     @State private var query = ""
     @State private var submitted = ""
@@ -351,16 +409,23 @@ private struct PlacePicker: View {
                 }
             }
             .overlay { if !errorMessage.isEmpty { Text(errorMessage) } }
-            .navigationTitle("Search \(region.title)")
+            .navigationTitle("Find a place")
             .searchable(text: $query)
             .onSubmit(of: .search) { submitted = query }
-            .task(id: region.online ? submitted : query) {
+            .onChange(of: query) { _, _ in submitted = "" }
+            .task(id: [submitted, query]) {
                 do {
-                    let text = region.online ? submitted : query
-                    let places = try await Planner.shared.search(text, in: region, server: server)
+                    let remote = !submitted.isEmpty
+                    var places = history.flatMap(\.stops).filter { $0.name.localizedCaseInsensitiveContains(query) }
+                    if remote || !region.online {
+                        let matches = try await Planner.shared.search(query, in: remote ? .usa : region, server: server)
+                        places = matches + places
+                    }
                     try Task.checkCancellation()
-                    results = places
-                    errorMessage = places.isEmpty && !text.isEmpty ? "No match in \(region.title)" : ""
+                    var ids = Set<String>()
+                    results = places.filter { ids.insert($0.id).inserted }
+                    errorMessage = results.isEmpty && !query.isEmpty
+                        ? (remote ? "No matches" : "Press Search for more places") : ""
                 } catch {
                     if !Task.isCancelled { errorMessage = error.localizedDescription }
                 }

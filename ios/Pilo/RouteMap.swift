@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RouteMap: UIViewRepresentable {
     let region: Region
+    let server: String
     let route: Route?
     let fix: CLLocation?
 
@@ -22,7 +23,7 @@ struct RouteMap: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> MLNMapView {
-        let map = MLNMapView(frame: .zero, styleURL: region.style)
+        let map = MLNMapView(frame: .zero, styleURL: region.style(server: server))
         map.delegate = context.coordinator
         map.setCenter(region.center, zoomLevel: region.online ? 2.0 : 12.5, animated: false)
         return map

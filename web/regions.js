@@ -1,5 +1,7 @@
 export const regions = JSON.parse(localStorage.getItem('catalog') || '{}')
-export const region = localStorage.getItem('region') || 'atlanta'
+export function covering(points) {
+  return Object.keys(regions).find((key) => points.every((p) => inRegion(key, p)))
+}
 export async function loadCatalog() {
   try {
     const response = await fetch('/versions', {
@@ -73,13 +75,4 @@ export async function updatePacks() {
     }
   }
   return updated
-}
-export async function changeRegion(key) {
-  if (key !== 'usa') {
-    await openPack(key)
-    localStorage.removeItem('usOnline')
-  }
-  localStorage.setItem('region', key)
-  history.replaceState(null, '', location.pathname)
-  location.reload()
 }

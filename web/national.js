@@ -1,3 +1,4 @@
+import { mapResource } from './travel-cache.js'
 import { MapOverlay } from './overlay.js'
 import { unproject } from './projection.js'
 
@@ -30,8 +31,8 @@ export function searchUS(query) {
   return online({ action: 'search', query })
 }
 
-// The US basemap is isolated from the local canvas renderer. Routes and pins
-// remain usable if the network drops after the geometry has been received.
+// All vector tiles, including map requests made while panning, use the same
+// device cache as the route downloader.
 export class NationalMap extends MapOverlay {
   static async create(canvas, notify) {
     await new Promise((resolve, reject) => {
@@ -44,22 +45,25 @@ export class NationalMap extends MapOverlay {
     const container = document.createElement('div')
     container.id = 'map'
     canvas.replaceWith(container)
-    return new NationalMap(container, notify)
+    const style = await (await fetch('/streets.json')).json()
+    window.maplibregl.addProtocol('pilo', mapResource)
+    return new NationalMap(container, notify, style)
   }
-  constructor(container, notify) {
+  constructor(container, notify, style) {
     super()
+    this.notify = notify
     const gl = window.maplibregl
-    const style = 'https://tiles.openfreemap.org/styles/liberty'
-    const blank = {
-      version: 8,
-      sources: {},
-      layers: [{ id: 'land', type: 'background', paint: { 'background-color': '#eaedf1' } }],
-    }
+    const [center, zoom] = JSON.parse(localStorage.getItem('view') || 'null') || [
+      [-84.389, 33.763],
+      12,
+    ]
     this.gl = new gl.Map({
       container,
-      style: navigator.onLine ? style : blank,
-      center: [-99, 38],
-      zoom: 3,
+      style,
+      pixelRatio: Math.min(devicePixelRatio, 1.75),
+      fadeDuration: 0,
+      center,
+      zoom,
       dragRotate: false,
       touchPitch: false,
       attributionControl: false,
@@ -69,6 +73,10 @@ export class NationalMap extends MapOverlay {
       if (this.pins) this.movePins()
     })
     this.gl.on('moveend', () => {
+      if (!this.position && localStorage.getItem('saveTrips') !== 'off') {
+        const { lng, lat } = this.gl.getCenter()
+        localStorage.setItem('view', JSON.stringify([[lng, lat], this.gl.getZoom()]))
+      }
       if (!this.position) this.drawPins()
     })
     this.gl.on('dragstart', () => this.onGesture?.())
@@ -76,10 +84,6 @@ export class NationalMap extends MapOverlay {
       if (e.originalEvent) this.onGesture?.()
     })
     this.gl.on('style.load', () => {
-      for (const layer of this.gl.getStyle().layers) {
-        if (layer.type === 'fill-extrusion')
-          this.gl.setLayoutProperty(layer.id, 'visibility', 'none')
-      }
       if (this.gl.getSource('pilo-lines')) return
       this.gl.addSource('pilo-lines', { type: 'geojson', data: this.lines() })
       for (const active of [false, true]) {
@@ -101,17 +105,29 @@ export class NationalMap extends MapOverlay {
     this.gl.on('error', () => {
       if (this.warned) return
       this.warned = true
-      if (!this.gl.getStyle()) this.gl.setStyle(blank)
       notify('Some map detail is unavailable. Check your connection.')
     })
     window.addEventListener('online', () => {
       this.warned = false
-      this.gl.setStyle(style)
+      this.gl.setStyle(style, { diff: false })
     })
     window.addEventListener('resize', () => {
-      if (!this.position) this.fit()
+      if (!this.position && this.routes.length) this.fit()
     })
-    this.fit()
+  }
+  location() {
+    return this.gl.getCenter().toArray()
+  }
+  locate() {
+    if (!navigator.geolocation) return
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => {
+        if (this.routes.length || this.position) return
+        this.gl.easeTo({ center: [coords.longitude, coords.latitude], zoom: 16, duration: 400 })
+      },
+      () => this.notify('Location unavailable. Check your browser permission.'),
+      { timeout: 12000 },
+    )
   }
   lines() {
     return {
@@ -158,8 +174,8 @@ export class NationalMap extends MapOverlay {
     if (this.routes.length) {
       for (const route of this.routes) for (const p of route.line) bounds.extend(p)
     } else {
-      bounds.extend([-124.8, 24.5])
-      bounds.extend([-66.8, 49.5])
+      this.draw()
+      return
     }
     const pad = Math.min(54, width * 0.1)
     this.gl.fitBounds(bounds, {

@@ -1,4 +1,4 @@
-"""Check consent, phone GPS, follow scale and loss of connectivity without public requests."""
+"""Check automatic caching, phone GPS, follow scale and loss of connectivity without public requests."""
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
@@ -8,14 +8,14 @@ turn = [-73.99, 40.752]
 end = [-73.98, 40.752]
 requests = []
 external = []
+tiles = []
 
 
 def mock(request):
     url = urlsplit(request.request.url)
-    if url.hostname == "tiles.openfreemap.org":
-        external.append(url.path)
-        request.fulfill(json={"version": 8, "sources": {}, "layers": [
-            {"id": "land", "type": "background", "paint": {"background-color": "#eeeeee"}}]})
+    if url.path.startswith(("/tiles/", "/glyphs/")):
+        tiles.append(url.path)
+        request.fulfill(status=200, body=b"", content_type="application/x-protobuf")
     elif url.hostname != "127.0.0.1":
         external.append(url.hostname)
         request.abort()
@@ -36,7 +36,7 @@ def mock(request):
 with sync_playwright() as driver:
     browser = driver.chromium.launch(args=["--enable-unsafe-swiftshader"])
     context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True,
-        is_mobile=True, permissions=["geolocation"], service_workers="block",
+        is_mobile=True, permissions=["geolocation"],
         geolocation={"latitude": start[1], "longitude": start[0], "accuracy": 5})
     page = context.new_page()
     errors = []
@@ -44,13 +44,12 @@ with sync_playwright() as driver:
     page.route("**/*", mock)
     page.goto("http://127.0.0.1:4317/")
     expect(page.locator("#stops input")).to_have_count(2, timeout=15000)
-    page.locator("#maps").tap()
-    assert not external and not requests
-    page.get_by_text("Use US map", exact=True).tap()
-    expect(page.locator("#city")).to_have_text("United States")
+    page.evaluate("navigator.serviceWorker.ready.then(()=>true)")
+    page.wait_for_function("navigator.serviceWorker.controller!==null")
+    assert not requests and not external
     page.get_by_label("Destination", exact=True).fill("New York")
     assert not requests
-    page.get_by_text("Search United States", exact=True).tap()
+    page.get_by_text("Search for ",exact=False).first.tap()
     page.locator("#results button").first.tap()
     page.get_by_text("Navigate from my location", exact=True).tap()
     page.evaluate("""() => {
@@ -65,7 +64,20 @@ with sync_playwright() as driver:
     assert page.locator(".pin.end").bounding_box()["x"] - car["x"] > 1450
     expect(page.locator("#mic")).to_be_visible()
     assert [r["action"] for r in requests] == ["search", "route"]
-    assert external == ["/styles/liberty"], external
+    expect(page.locator("#driveCache")).to_have_text("Map saved offline", timeout=10000)
+    assert not external and any(path.startswith("/tiles/14/") for path in tiles)
+    coverage = page.evaluate("""async () => {
+        const cache = await import('/travel-cache.js')
+        const [item] = await cache.trips()
+        return {keys:item.assets, ready:(await cache.inventory()).rows[0].ready}
+    }""")
+    assert coverage["ready"] and {"/" + key for key in coverage["keys"]} <= set(tiles), (coverage, tiles)
+    before = len(tiles)
+    page.evaluate("""async keys => {
+        const cache = await import('/travel-cache.js')
+        await Promise.all(keys.map(key=>cache.mapResource({url:'pilo://'+key})))
+    }""", coverage["keys"])
+    assert not {"/" + key for key in coverage["keys"]}.intersection(tiles[before:])
     # Upcoming intermediate stops take priority over later maneuvers.
     cues = page.evaluate("""async () => {
         const { Guidance } = await import('/guidance.js')
@@ -85,6 +97,22 @@ with sync_playwright() as driver:
     assert page.evaluate("window.fix === null")
     page.locator("#end").tap()
     expect(page.locator("#start")).to_be_enabled()
+    page.reload()
+    expect(page.locator("#stops input")).to_have_count(2, timeout=15000)
+    page.locator("#region").tap()
+    page.locator(".savedTrip").first.tap()
+    expect(page.locator("#start")).to_be_enabled()
+    expect(page.locator("#cacheStatus")).to_have_text("Map saved offline")
+    page.locator("#start").tap()
+    page.locator("dialog").get_by_text("Use my location", exact=True).tap()
+    expect(page.locator("#street")).to_have_text("Turn right onto 34th St")
+    assert len(requests)==2
+    page.locator("#end").tap()
+    page.locator("#region").tap()
+    page.get_by_text("Clear saved trips and map tiles").tap()
+    page.get_by_text("Clear this device", exact=True).tap()
+    expect(page.locator("#toast")).to_have_text("Saved trips and tiles cleared.")
+    assert not page.evaluate("async () => (await (await import('/travel-cache.js')).trips()).length")
     assert not errors, errors
     browser.close()
-    print("US opt-in, GPS start, street-level follow and offline trip completion passed.")
+    print("Tile reuse, offline restart, GPS start, street-level follow and offline trip completion passed.")

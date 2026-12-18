@@ -1,6 +1,6 @@
 // Cache only the application shell. Packs use a separate, hash-checked store.
 // POSTs (including accounts and reports) never enter this cache.
-const version = 'pilo-shell-4'
+const version = 'pilo-shell-6'
 const files = [
   '/',
   '/app.js',
@@ -8,6 +8,8 @@ const files = [
   '/style.css',
   '/map.js',
   '/national.js',
+  '/travel-cache.js',
+  '/streets.json',
   '/overlay.js',
   '/vendor/maplibre-gl.js',
   '/vendor/maplibre-gl.css',
@@ -49,7 +51,8 @@ self.addEventListener('fetch', (event) => {
     (async () => {
       const cache = await caches.open(version)
       try {
-        const response = await fetch(event.request)
+        if (!self.navigator.onLine) return (await cache.match(url.pathname)) || Response.error()
+        const response = await fetch(event.request, { signal: AbortSignal.timeout(5000) })
         if (response.ok) return response
       } catch {}
       return (await cache.match(url.pathname)) || Response.error()

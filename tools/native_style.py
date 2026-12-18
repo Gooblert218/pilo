@@ -29,6 +29,11 @@ def write_style(key):
         layer(kind, "MultiPolygon", [[ring] for ring in region["areas"].get(kind, [])],
               {"fill-color": color})
 
+    layer("buildings", "MultiPolygon",
+          [[ring] for ring in region["areas"].get("building", [])],
+          {"fill-color": "#d7d1c9", "fill-outline-color": "#c5bdb3"})
+    style["layers"][-1]["minzoom"] = 13
+
     for rank, width in enumerate([0.5, 1, 2, 3, 4, 6]):
         lines = [[region["points"][i] for i in road[-1]]
                  for road in region["roads"] if road[1] == rank]
@@ -42,6 +47,7 @@ def write_style(key):
 
 
 if __name__ == "__main__":
+    shutil.copyfile("web/streets.json", maps / "streets.json")
     catalog = Path("data/regions.json")
     shutil.copyfile(catalog, maps / catalog.name)
     for key in json.loads(catalog.read_bytes()):

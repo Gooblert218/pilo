@@ -6,6 +6,13 @@ from playwright.sync_api import expect, sync_playwright
 
 URL = "http://127.0.0.1:4317/"
 
+def fixture_tiles(page):
+    # Empty protobufs are valid blank tiles. Tests never download a real map.
+    for path in ("tiles", "glyphs"):
+        page.route(f"**/{path}/**", lambda r: r.fulfill(status=200, body=b"",
+                                                        content_type="application/x-protobuf"))
+
+
 def choose_trip(page, start="Georgia Aquarium", end="Piedmont Park"):
     for label,place in [("Starting point",start),("Destination",end)]:
         page.get_by_label(label,exact=True).fill(place)
@@ -26,6 +33,7 @@ def check(page):
             route.abort()
 
     page.route("**/*", offline)
+    fixture_tiles(page)
     page.goto(URL)
     choose_trip(page)
     start = page.locator("#start")
@@ -85,7 +93,7 @@ def check(page):
 
 if __name__ == "__main__":
     with sync_playwright() as driver:
-        browser = driver.chromium.launch()
+        browser = driver.chromium.launch(args=["--enable-unsafe-swiftshader"])
         context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
         check(context.new_page())
         browser.close()

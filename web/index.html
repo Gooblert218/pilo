@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Pilo · Atlanta</title>
+    <title>Pilo · Navigation</title>
     <link rel="icon" href="/icon.png" />
     <link rel="manifest" href="/app.webmanifest" />
     <link rel="apple-touch-icon" href="/icon.png" />
@@ -13,7 +13,7 @@
   </head>
   <body>
     <main>
-      <canvas id="map" aria-label="Street map of Atlanta. Drag to pan and scroll to zoom."></canvas>
+      <canvas id="map" aria-label="Street map. Drag to pan and scroll to zoom."></canvas>
       <div id="pins"></div>
       <section id="maneuver" hidden>
         <span id="turnIcon"></span>
@@ -44,7 +44,7 @@
           </div>
           <div class="stopActions">
             <button id="add"><i data-icon="circle-plus"></i>Add stop</button>
-            <button id="maps"><i data-icon="map"></i><span>US map</span></button>
+            <span id="cacheStatus" role="status"></span>
           </div>
           <div id="results" hidden></div>
           <div id="options">
@@ -60,7 +60,7 @@
             <div id="routes"></div>
             <label class="avoid"><input id="avoid" type="checkbox" />Account for obstacles</label>
           </div>
-          <div id="status" role="status">Opening Atlanta map…</div>
+          <div id="status" role="status">Opening map…</div>
           <div class="launch">
             <button class="primary" id="start" disabled>Start navigation</button>
           </div>
@@ -71,6 +71,7 @@
             <div>
               <strong id="eta"></strong>
               <div id="remaining"></div>
+              <small id="driveCache"></small>
             </div>
             <button id="end">End trip</button>
           </div>
@@ -82,7 +83,7 @@
         </section>
       </aside>
       <button id="region" class="surface">
-        <span class="dot"></span><span id="city">Atlanta, GA</span><i data-icon="chevron-down"></i>
+        <i data-icon="map"></i><span>Saved trips</span><i data-icon="chevron-down"></i>
       </button>
       <div class="controls">
         <button id="report" aria-label="Report an obstacle" class="surface">
@@ -97,7 +98,7 @@
         </button>
       </div>
       <footer>
-        <span id="onlineCredit" hidden
+        <span id="onlineCredit"
           ><a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a> ·
           <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> ·
           <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener"

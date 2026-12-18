@@ -5,16 +5,22 @@ import { Reports, community, kinds, accountForm } from './community.js'
 import { Guidance } from './guidance.js'
 import {
   regions,
-  region,
-  openPack,
   loadCatalog,
-  inRegion,
-  updatePacks,
-  goodConnection,
-  center,
-  changeRegion,
+  openPack,
   saved,
+  inRegion,
+  covering,
+  updatePacks,
+  center,
 } from './regions.js'
+import {
+  inventory,
+  matching,
+  pauseSaving,
+  saveTrip,
+  clearHistory,
+  stopSuggestions,
+} from './travel-cache.js'
 import { StreetMap } from './map.js'
 import {
   modes,
@@ -33,11 +39,21 @@ const icon = (id) => '<svg aria-hidden="true"><use href="icons.svg#' + id + '"/>
 const dialog = document.querySelector('dialog')
 document.querySelectorAll('[data-icon]').forEach((el) => (el.outerHTML = icon(el.dataset.icon)))
 const trip = sharedTrip()
-let activeRegion = region
-let nationwide = false
+let remotePlan = false
+let loaded
+let loading = Promise.resolve()
+function localPlanner(key) {
+  loading = loading
+    .catch(() => {})
+    .then(async () => {
+      if (loaded === key) return
+      await request(null, await openPack(key))
+      loaded = key
+    })
+  return loading
+}
 let reports,
   map,
-  suggestions,
   stops = [null, null],
   mode = trip?.mode ?? 'car',
   choice = trip?.choice ?? 0
@@ -72,67 +88,121 @@ function action(label, symbol, handler) {
   $('dialogBody').append(button)
 }
 $('close').onclick = () => dialog.close()
-function enableUS(link = false) {
-  modal(
-    'United States · Online',
-    'OpenFreeMap serves the map. Photon receives submitted searches. FOSSGIS OSRM receives stops and GPS coordinates when planning or rerouting, and may log them. A connection is required for new routes. Choose a downloaded map for private, offline planning.',
-  )
-  action('Use US map', 'map', () => {
-    localStorage.setItem('usOnline', 'yes')
-    if (link) location.reload()
-    else changeRegion('usa')
-  })
+let retryDownload = false
+function saveStatus(message, interrupted = false) {
+  retryDownload = interrupted
+  $('cacheStatus').textContent = $('driveCache').textContent = message
 }
+let saveTimer
+function stopSaving() {
+  clearTimeout(saveTimer)
+  pauseSaving()
+  saveStatus('')
+}
+function remember(started = false) {
+  clearTimeout(saveTimer)
+  if (!map.routes.length) return
+  const selected = map.routes[choice]
+  const record = () => saveTrip(stops, mode, selected, !remotePlan, started, saveStatus)
+  if (started) record()
+  else {
+    pauseSaving()
+    saveStatus(localStorage.getItem('saveTrips') === 'off' ? '' : 'Preparing map…')
+    saveTimer = setTimeout(record, 450)
+  }
+}
+
+function restore(item) {
+  stopSaving()
+  history.replaceState(null, '', location.pathname)
+  version++
+  stops = item.stops
+  mode = item.mode
+  choice = 0
+  avoid.fill(false)
+  renderFields()
+  hideResults()
+  showRoutes([item.route], true, true)
+  $('status').textContent = 'Saved route · ' + new Date(item.used).toLocaleDateString()
+}
+
 function settings() {
   modal(
-    'Maps & account',
-    'Choose the US map for online trips across state lines, or download a local area to plan offline.',
+    'Saved trips',
+    'Frequent trips stay on this device. Saved maps follow the route, including nearby streets.',
   )
-  action(nationwide ? 'United States · Current' : 'United States · Online', 'map', () =>
-    nationwide ? map.fit() : enableUS(),
-  )
-  for (const [key, info] of Object.entries(regions)) {
-    action(
-      info.name +
-        ', ' +
-        info.state +
-        (key === activeRegion ? ' · Current' : ' · ' + Math.ceil(info.size / 1e6) + ' MB'),
-      key === activeRegion ? 'circle-check' : 'download',
-      async () => {
-        if (key === activeRegion) {
-          map?.fit()
-          return
+  const list = document.createElement('div')
+  $('dialogBody').append(list)
+  inventory()
+    .then(({ rows, bytes }) => {
+      for (const item of rows) {
+        const button = document.createElement('button')
+        button.className = 'choice savedTrip'
+        const title = document.createElement('strong')
+        title.textContent = item.stops[0][0] + ' → ' + item.stops.at(-1)[0]
+        const detail = document.createElement('small')
+        detail.textContent =
+          modes[item.mode][1] +
+          ' · ' +
+          miles(item.route) +
+          ' · ' +
+          (item.ready ? 'Map saved' : 'Partial map')
+        button.append(title, detail)
+        button.onclick = () => {
+          dialog.close()
+          restore(item)
         }
-        toast('Opening ' + info.name + '…')
-        try {
-          await changeRegion(key)
-        } catch {
-          toast('Map unavailable. Connect to download it.')
-        }
-      },
-    )
-    const button = $('dialogBody').lastChild
-    if (key !== activeRegion)
-      saved(key).then((hash) => {
-        if (hash) button.append(' · Saved')
-      })
-  }
+        list.append(button)
+      }
+      const label = document.createElement('p')
+      label.textContent = rows.length
+        ? rows.length + ' of 12 trips · ' + (bytes / 1e6).toFixed(1) + ' MB of maps'
+        : 'Plan a route to save your first trip.'
+      list.append(label)
+    })
+    .catch(() => {
+      list.textContent = 'Device storage unavailable.'
+    })
   for (const [key, label] of [
-    ['autoUpdates', 'Update maps automatically'],
-    ['autoRegion', 'Download nearby maps during GPS'],
+    ['saveTrips', 'Save routes and maps automatically'],
+    ['autoUpdates', 'Keep local routing data updated'],
   ]) {
     const row = document.createElement('label')
     row.className = 'avoid'
     const input = document.createElement('input')
     input.type = 'checkbox'
-    input.checked =
-      key === 'autoUpdates'
-        ? localStorage.getItem(key) !== 'off'
-        : localStorage.getItem(key) === 'on'
-    input.onchange = () => localStorage.setItem(key, input.checked ? 'on' : 'off')
+    input.checked = localStorage.getItem(key) !== 'off'
+    input.onchange = () => {
+      localStorage.setItem(key, input.checked ? 'on' : 'off')
+      if (key === 'saveTrips') {
+        if (input.checked) remember()
+        else stopSaving()
+      }
+    }
     row.append(input, label)
     $('dialogBody').append(row)
   }
+  action('Clear saved trips and map tiles', 'x', () => {
+    modal(
+      'Clear saved trips?',
+      'Removes saved routes, places from these trips and map tiles on this device. Local routing data stays available.',
+    )
+    action('Clear this device', 'x', async () => {
+      stopSaving()
+      localStorage.removeItem('view')
+      try {
+        await clearHistory()
+        toast('Saved trips and tiles cleared.')
+      } catch {
+        toast('Could not clear device storage.')
+      }
+    })
+  })
+  $('dialogBody').lastChild.classList.add('discard')
+  const privacy = document.createElement('p')
+  privacy.textContent =
+    'Pilo requests map tiles from OpenFreeMap. Submitted searches use Photon. When no local route is available, FOSSGIS receives routing coordinates and may log them.'
+  $('dialogBody').append(privacy)
   if (reports?.user)
     action('Sign out · ' + reports.user, 'x', async () => {
       try {
@@ -157,7 +227,6 @@ function settings() {
     })
 }
 $('region').onclick = settings
-$('maps').onclick = () => (nationwide ? settings() : enableUS())
 
 function expand(open) {
   $('planner').classList.toggle('collapsed', !open)
@@ -269,20 +338,31 @@ async function showResults(index, text, submit = false) {
   box.hidden = false
   box.replaceChildren()
   try {
-    if (nationwide && text.trim() && !submit) {
-      const button = document.createElement('button')
-      button.innerHTML = icon('search')
-      button.append('Search United States')
-      button.onclick = () => showResults(index, text, true)
-      box.append(button)
-      return
+    const query = text.trim()
+    let results = []
+    if (query && submit) {
+      box.textContent = 'Searching…'
+      results = await searchUS(query)
+    } else if (query) {
+      const prior = await stopSuggestions(query).catch(() => [])
+      const known = Object.keys(regions).find((k) =>
+        regions[k].examples.some((name) => name.toLowerCase() === query.toLowerCase()),
+      )
+      const hint =
+        known || covering([stops.find(Boolean)?.[2] ?? map.location?.() ?? center('atlanta')])
+      if (id !== searchId) return
+      if (hint && (hint === loaded || known || (await saved(hint).catch(() => false)))) {
+        try {
+          await localPlanner(hint)
+          if (id !== searchId) return
+          results = await search(query)
+        } catch {
+          /* The remote search button stays available. */
+        }
+      }
+      const unique = new Map([...results, ...prior].map((p) => [p[2].join(','), p]))
+      results = [...unique.values()]
     }
-    if (submit) box.textContent = 'Searching…'
-    const results = text.trim()
-      ? nationwide
-        ? await searchUS(text.trim())
-        : await search(text)
-      : suggestions
     if (id !== searchId) return
     box.replaceChildren()
     if (!text && index === 0) {
@@ -301,7 +381,7 @@ async function showResults(index, text, submit = false) {
         $('map').onclick = (e) => {
           const point = map.pointAt(e.clientX, e.clientY)
           cancelReport()
-          if (!inRegion(activeRegion, point)) {
+          if (!inRegion('usa', point)) {
             toast('Choose a point within this map.')
             return
           }
@@ -312,7 +392,12 @@ async function showResults(index, text, submit = false) {
       }
       box.append(pick)
     }
-    if (text && !results.length) box.append('No matches. Try including the city and state.')
+    if (query && !results.length && (submit || !navigator.onLine))
+      box.append(
+        navigator.onLine
+          ? 'No matches. Try including the city and state.'
+          : 'No saved matches. Choose a point on the map.',
+      )
     for (const result of results.slice(0, 5)) {
       const button = document.createElement('button')
       button.innerHTML = icon('map-pin') + '<span></span>'
@@ -329,6 +414,13 @@ async function showResults(index, text, submit = false) {
       }
       box.append(button)
     }
+    if (query && !submit && (navigator.onLine || /^[-.0-9 ,]+$/.test(query))) {
+      const button = document.createElement('button')
+      button.innerHTML = icon('search')
+      button.append('Search for “' + query + '”')
+      button.onclick = () => showResults(index, text, true)
+      box.append(button)
+    }
   } catch (error) {
     if (id === searchId) box.textContent = error.message
   }
@@ -338,6 +430,7 @@ function focusField(i) {
 }
 
 function clearRoutes() {
+  stopSaving()
   version++
   map.routes = []
   map.position = null
@@ -345,6 +438,7 @@ function clearRoutes() {
   $('options').hidden = true
   const fromGPS = !stops[0] && stops.slice(1).every(Boolean)
   $('start').textContent = fromGPS ? 'Navigate from my location' : 'Start navigation'
+  $('center').setAttribute('aria-label', 'Show my location')
   $('start').disabled = !fromGPS
   $('export').disabled = $('share').disabled = true
   $('swap').disabled = !stops.every(Boolean)
@@ -368,22 +462,46 @@ async function plan(fit = true) {
     clearRoutes()
     return
   }
+  stopSaving()
   const id = ++version
   $('export').disabled = $('share').disabled = $('start').disabled = true
   $('status').textContent = 'Planning…'
   try {
     const points = stops.map((s) => s[2])
-    const routes = nationwide
-      ? await online({ action: 'route', stops: points, mode })
-      : await Promise.all(priorities.map((_, i) => routeFor(points, i)))
-    if (id !== version) return
-    map.routes = routes
-    $('status').textContent = ''
-    $('options').hidden = false
-    $('routes').style.setProperty('--count', routes.length)
-    $('export').disabled = $('share').disabled = $('start').disabled = false
-    $('start').innerHTML = icon('navigation') + 'Start navigation'
-    select(Math.min(choice, routes.length - 1), fit)
+    const pack = covering(points)
+    let routes
+    if (pack) {
+      try {
+        await localPlanner(pack)
+        if (id !== version) return
+        routes = await Promise.all(priorities.map((_, i) => routeFor(points, i)))
+      } catch (error) {
+        if (id !== version) return
+        // An unavailable graph can still have a matching trip on this device.
+        if (!navigator.onLine && loaded === pack) {
+          const item = await matching(stops, mode).catch(() => null)
+          if (id !== version) return
+          if (!item) throw error
+          restore(item)
+          return
+        }
+      }
+    }
+    const remote = !routes
+    if (remote) {
+      try {
+        if (!navigator.onLine) throw Error('Offline · Open a saved trip or choose nearby stops.')
+        routes = await online({ action: 'route', stops: points, mode })
+      } catch (error) {
+        const item = await matching(stops, mode).catch(() => null)
+        if (!item) throw error
+        if (id !== version) return
+        showRoutes([item.route], true, fit)
+        $('status').textContent = 'Using a saved route'
+        return
+      }
+    }
+    if (id === version) showRoutes(routes, remote, fit)
   } catch (error) {
     if (id !== version) return
     clearRoutes()
@@ -391,12 +509,24 @@ async function plan(fit = true) {
   }
 }
 
+function showRoutes(routes, remote, fit) {
+  $('center').setAttribute('aria-label', 'Fit route')
+  remotePlan = remote
+  map.routes = routes
+  $('options').hidden = false
+  $('options').querySelector('.avoid').hidden = remote
+  $('routes').style.setProperty('--count', routes.length)
+  $('export').disabled = $('share').disabled = $('start').disabled = false
+  $('start').innerHTML = icon('navigation') + 'Start navigation'
+  select(Math.min(choice, routes.length - 1), fit)
+}
+
 function select(index, fit = false) {
   map.selected = choice = index
   $('routes').replaceChildren()
   map.routes.forEach((r, i) => {
-    const symbol = nationwide ? 'route' : priorities[i].icon
-    const name = nationwide ? (i === 0 ? 'Suggested' : 'Alternate ' + i) : priorities[i].name
+    const symbol = remotePlan ? 'route' : priorities[i].icon
+    const name = remotePlan ? (i === 0 ? 'Suggested' : 'Alternate ' + i) : priorities[i].name
     const button = document.createElement('button')
     button.className = 'choice'
     button.setAttribute('aria-pressed', i === choice)
@@ -425,9 +555,10 @@ function select(index, fit = false) {
         .slice(1)
         .map((i) => stops[i][0])
         .join(' → ')
-    : nationwide
-      ? 'Online routes · No live traffic estimates'
+    : remotePlan
+      ? 'No live traffic estimates'
       : ''
+  remember()
   if (fit) map.fit()
   else map.draw()
 }
@@ -461,7 +592,7 @@ $('new').onclick = () => {
   focusField(0)
 }
 async function share() {
-  const url = routeLink(stops, mode, choice, activeRegion)
+  const url = routeLink(stops, mode, choice, 'usa')
   try {
     if (navigator.share) await navigator.share({ title: 'Pilo route', url })
     else {
@@ -481,7 +612,8 @@ $('center').onclick = () => {
     navigation.follow = true
     map.scale = DRIVE_SCALE
     map.updatePosition(map.position, true)
-  } else map.fit()
+  } else if (!map.routes.length && map.locate) map.locate()
+  else map.fit()
 }
 
 function marker(type, i) {
@@ -493,7 +625,7 @@ function marker(type, i) {
   if (type === 'moving') el.innerHTML = icon('navigation')
   if (type.startsWith('bubble')) {
     el.textContent = minutes(map.routes[i]) + ' min'
-    el.setAttribute('aria-label', nationwide ? 'Route ' + (i + 1) : priorities[i].name + ' route')
+    el.setAttribute('aria-label', remotePlan ? 'Route ' + (i + 1) : priorities[i].name + ' route')
     el.onclick = () => {
       if (!navigation) {
         hideResults()
@@ -533,11 +665,11 @@ function reportsChanged(items) {
     avoid.some(Boolean)
   map.reports = items
   map.drawPins()
-  if (!navigation && !nationwide && stops.every(Boolean) && reroute && map.routes.length)
+  if (!navigation && !remotePlan && stops.every(Boolean) && reroute && map.routes.length)
     plan(false)
 }
 function reportAt(name, point) {
-  if (!inRegion(activeRegion, point)) {
+  if (!inRegion('usa', point)) {
     toast('Choose a point in the current map.')
     return
   }
@@ -593,19 +725,24 @@ function useLocation(start = false) {
       if (id !== version) return
       $('toast').hidden = true
       const point = [coords.longitude, coords.latitude]
-      if (!inRegion(activeRegion, point)) {
-        await nearby(point)
+      if (!inRegion('usa', point)) {
+        toast('GPS is outside US coverage.')
         return
       }
       if (coords.accuracy > 80) {
         toast('Location is too imprecise. Try again outdoors.')
         return
       }
-      if (start && map.routes.length && distance(point, map.routes[choice].line[0]) < 40) {
+      if (
+        start &&
+        map.routes.length &&
+        (distance(point, map.routes[choice].line[0]) < 40 ||
+          (!navigator.onLine && new Guidance(map.routes[choice]).match(point).offset < 40))
+      ) {
         begin(point)
         return
       }
-      stops[0] = ['My location', nationwide ? 'United States' : regions[activeRegion].name, point]
+      stops[0] = ['My location', 'GPS', point]
       renderFields()
       await plan()
       if (start && version === id + 1 && map.routes.length) begin(point)
@@ -614,40 +751,6 @@ function useLocation(start = false) {
     () => toast('Could not get a location. Check location permission and try again.'),
     geoOptions,
   )
-}
-const offered = new Set()
-async function nearby(point) {
-  const next = Object.keys(regions).find((key) => key !== activeRegion && inRegion(key, point))
-  if (!next) {
-    if (!nationwide && !dialog.open && inRegion('usa', point)) enableUS()
-    else toast('Outside the available maps.')
-    return
-  }
-  const outside = !inRegion(activeRegion, point)
-  if (offered.has(next) && navigation) return
-  if (
-    !offered.has(next + '-download') &&
-    localStorage.getItem('autoRegion') === 'on' &&
-    goodConnection()
-  ) {
-    offered.add(next + '-download')
-    try {
-      await openPack(next)
-      toast(regions[next].name + ' is ready offline.')
-    } catch {
-      toast('Could not download the nearby map.')
-    }
-  }
-  if (outside && !dialog.open) {
-    offered.add(next)
-    modal(
-      'Entering ' + regions[next].name,
-      'Switching maps ends this trip. Routes currently stay inside one region.',
-    )
-    action('Switch map', 'map', () =>
-      changeRegion(next).catch(() => toast('Map unavailable offline.')),
-    )
-  }
 }
 function endNavigation() {
   if (!navigation) return
@@ -667,7 +770,7 @@ $('start').onclick = () => {
   modal(
     'Start navigation',
     'Use your current location and follow GPS while Pilo is open. This build is for passenger testing. Directions can miss restrictions, closures and lane changes.' +
-      (nationwide ? ' Online routing sends coordinates to the routing service.' : ''),
+      ' Outside local coverage, planning and rerouting send coordinates to the routing service.',
   )
   action('Use my location', 'locate', () => useLocation(true))
 }
@@ -690,6 +793,7 @@ function begin(firstFix) {
   expand(true)
   const tripState = (navigation = { follow: true })
   keepAwake()
+  remember(true)
   let route = map.routes[choice],
     guide = new Guidance(route)
   let destinations = route.order.map((i) => stops[i])
@@ -785,15 +889,7 @@ function begin(firstFix) {
     async ({ coords }) => {
       if (tripState !== navigation || tripState.arrived || planning || coords.accuracy > 65) return
       const point = [coords.longitude, coords.latitude]
-      if (!inRegion(activeRegion, point)) {
-        nearby(point)
-        return
-      }
-      if (
-        localStorage.getItem('autoRegion') === 'on' &&
-        Object.keys(regions).some((k) => k !== activeRegion && inRegion(k, point))
-      )
-        nearby(point)
+      if (!inRegion('usa', point)) return
       const match = guide.match(point)
       map.bearing =
         Number.isFinite(coords.heading) && coords.speed > 1 ? coords.heading : match.bearing
@@ -815,7 +911,10 @@ function begin(firstFix) {
         )
         const revised = [['My location', 'GPS', point], ...outstanding]
         const points = revised.map((p) => p[2])
-        const updated = nationwide ? await online({ action: 'route', mode, stops: points }) : null
+        const local = covering(points)
+        if (local) await localPlanner(local)
+        if (navigation !== tripState) return
+        const updated = !local ? await online({ action: 'route', mode, stops: points }) : null
         const next = updated ? updated[0] : await routeFor(points, choice)
         if (navigation !== tripState) return
         destinations = next.order.map((i) => revised[i])
@@ -828,6 +927,8 @@ function begin(firstFix) {
           map.routes = updated
           map.selected = choice = 0
         } else map.routes[choice] = next
+        remotePlan = !local
+        remember()
         map.bearing = guide.match(point).bearing
         map.draw()
         show(point, 0)
@@ -896,49 +997,39 @@ $('mic').onclick = () => {
 async function boot() {
   $('options').hidden = true
   await loadCatalog()
-  const requested = trip?.region || region
-  const permitted = localStorage.getItem('usOnline') === 'yes'
-  activeRegion =
-    requested === 'usa' && permitted
-      ? 'usa'
-      : Object.hasOwn(regions, requested)
-        ? requested
-        : 'atlanta'
-  nationwide = activeRegion === 'usa'
-  const info = regions[activeRegion]
-  const title = nationwide ? 'United States' : info.name + ', ' + info.state
-  $('city').textContent = title
-  document.title = 'Pilo · ' + title
-  $('status').textContent = 'Opening ' + title + '…'
-  $('onlineCredit').hidden = !nationwide
-  $('maps').querySelector('span').textContent = nationwide ? 'Offline maps' : 'US map'
-  $('options').querySelector('.avoid').hidden = nationwide
-  if (nationwide) map = await NationalMap.create($('map'), toast)
-  else {
-    const pack = await request(null, await openPack(activeRegion))
-    map = new StreetMap($('map'), pack, center(activeRegion))
+  try {
+    map = await NationalMap.create($('map'), toast)
+  } catch (error) {
+    const key = covering([trip?.stops[0][2] ?? center('atlanta')])
+    if (!key) throw error
+    const canvas = document.createElement('canvas')
+    canvas.id = 'map'
+    $('map').replaceWith(canvas)
+    const pack = await request(null, await openPack(key))
+    loaded = key
+    map = new StreetMap(canvas, pack, center(key))
+    toast('WebGL unavailable. Showing local streets only.')
   }
-  $('map').setAttribute('aria-label', 'Street map of ' + title)
   map.marker = marker
   map.onGesture = () => {
     if (navigation) navigation.follow = false
   }
-  suggestions = nationwide
-    ? []
-    : (await Promise.all(info.examples.map(search))).map((list) => list[0]).filter(Boolean)
-  if (trip && (!trip.region || trip.region === activeRegion)) stops = trip.stops
-  reports = new Reports(activeRegion, reportsChanged)
+  if (trip) stops = trip.stops
+  reports = new Reports('usa', reportsChanged)
   renderFields()
   await plan()
   if (!map.routes.length) map.fit()
-  if (requested === 'usa' && !permitted) enableUS(true)
+
   const check = () =>
     updatePacks()
       .then((changed) => {
         if (changed) toast('Map updated. Reopen Pilo to use it.')
       })
       .catch(() => {})
-  window.addEventListener('online', check)
+  window.addEventListener('online', () => {
+    check()
+    if (retryDownload) remember()
+  })
   setInterval(check, 3600000)
   check()
   if ('serviceWorker' in navigator)

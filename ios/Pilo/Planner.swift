@@ -1,6 +1,6 @@
 import Foundation
 
-struct Place: Decodable, Identifiable {
+struct Place: Codable, Identifiable {
     let name: String
     let detail: String
     let point: [Double]
@@ -19,6 +19,13 @@ struct Place: Decodable, Identifiable {
         point = location
     }
 
+    func encode(to encoder: Encoder) throws {
+        var fields = encoder.unkeyedContainer()
+        try fields.encode(name)
+        try fields.encode(detail)
+        try fields.encode(point)
+    }
+
     init(from decoder: Decoder) throws {
         var fields = try decoder.unkeyedContainer()
         name = try fields.decode(String.self)
@@ -27,8 +34,8 @@ struct Place: Decodable, Identifiable {
     }
 }
 
-struct Route: Decodable, Identifiable {
-    struct Step: Decodable {
+struct Route: Codable, Identifiable {
+    struct Step: Codable {
         let index: Int
         let street: String
         let modifier: String?
@@ -45,7 +52,7 @@ struct Route: Decodable, Identifiable {
     enum CodingKeys: CodingKey { case line, seconds, meters, order, arrivals, steps }
 }
 
-enum Travel: String, CaseIterable { case car, bike, walk }
+enum Travel: String, CaseIterable, Codable { case car, bike, walk }
 
 enum Priority: String, CaseIterable {
     case fastest, shortest, quiet

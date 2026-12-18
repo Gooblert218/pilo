@@ -1,9 +1,9 @@
 """Check offline cold launches, touch interaction, and mocked foreground GPS."""
 from playwright.sync_api import sync_playwright, expect
-from browser import choose_trip
+from browser import choose_trip, fixture_tiles
 
 with sync_playwright() as driver:
-    browser = driver.chromium.launch()
+    browser = driver.chromium.launch(args=["--enable-unsafe-swiftshader"])
     context = browser.new_context(viewport={"width":390,"height":844},
         is_mobile=True, has_touch=True, device_scale_factor=3,
         geolocation={"longitude":-84.394774,"latitude":33.763078,"accuracy":5},
@@ -11,13 +11,14 @@ with sync_playwright() as driver:
     page = context.new_page()
     errors = []
     page.on("pageerror",lambda e: errors.append(str(e)))
+    fixture_tiles(page)
     page.goto("http://127.0.0.1:4317")
     start = page.locator("#start")
     choose_trip(page)
     expect(start).to_be_enabled(timeout=20000)
     page.evaluate("navigator.serviceWorker.ready.then(()=>true)")
     page.wait_for_function("navigator.serviceWorker.controller!==null")
-    page.wait_for_function("document.querySelector('#basemap').width>300")
+    page.wait_for_function("document.querySelector('.maplibregl-canvas')?.width>300")
     page.locator("#grip").tap()
     expect(start).to_be_hidden()
     client=context.new_cdp_session(page)
@@ -62,9 +63,7 @@ with sync_playwright() as driver:
         ("Decatur","GA","Oakhurst Park","Agnes Scott College"),
         ("Savannah","GA","Forsyth Park","Ellis Square"),
         ("Atlanta","GA","Georgia Aquarium","Piedmont Park")]:
-        page.locator("#region").tap()
-        page.locator("#dialogBody button").filter(has_text=name).first.tap()
-        expect(page.locator("#city")).to_have_text(name+", "+state,timeout=15000)
+        page.locator("#new").tap()
         choose_trip(page,origin,dest)
         expect(start).to_be_enabled(timeout=20000)
         print(name, page.locator("#routes").inner_text().splitlines()[:3],flush=True)
@@ -77,9 +76,7 @@ with sync_playwright() as driver:
     page.get_by_label("Destination",exact=True).fill("Fox Theatre")
     page.locator("#results button").first.tap()
     expect(start).to_be_enabled()
-    page.locator("#region").tap()
-    page.locator("#dialogBody button").filter(has_text="Decatur").first.tap()
-    expect(page.locator("#city")).to_have_text("Decatur, GA")
+    page.locator("#new").tap()
     choose_trip(page,"Oakhurst Park","Agnes Scott College")
     expect(start).to_be_enabled(timeout=15000)
     assert not errors,errors
