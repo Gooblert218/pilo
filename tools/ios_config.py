@@ -6,6 +6,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
+def build_environment(path=Path(".env")):
+    env = dict(os.environ)
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            key, _, value = line.partition("=")
+            if key.strip() in ("PILO_SERVER_URL", "PILO_GOOGLE_IOS_CLIENT_ID", "PILO_GOOGLE_CLIENT_ID"):
+                env.setdefault(key.strip(), value.strip().strip("\"'"))
+    return env
+
+
 def configuration(env):
     server = env.get("PILO_SERVER_URL", "").rstrip("/")
     ios = env.get("PILO_GOOGLE_IOS_CLIENT_ID", "")
@@ -29,4 +39,4 @@ def configuration(env):
 if __name__ == "__main__":
     path = Path("ios/Generated/Config.plist")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(plistlib.dumps(configuration(os.environ)))
+    path.write_bytes(plistlib.dumps(configuration(build_environment())))

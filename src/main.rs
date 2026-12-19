@@ -51,6 +51,9 @@ async fn request(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::path::Path::new(".env").is_file() {
+        dotenvy::from_path(".env").map_err(|_| "Could not read the project's .env file")?;
+    }
     if std::env::args().nth(1).as_deref() == Some("import-addresses") {
         return addresses::import();
     }
